@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Twilio Video SDK uses JNI and reflection; keep its classes when the app minifies.
+-keep class com.twilio.video.** { *; }
+-keep class tvi.webrtc.** { *; }
+-dontwarn com.twilio.video.**
+-dontwarn tvi.webrtc.**
