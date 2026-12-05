@@ -15,6 +15,9 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -659,6 +662,19 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
             remoteView.setVisibility(View.GONE);
             overlay.addView(remoteView);
 
+            // Call chrome lives in its own layer that is padded by the system bar and display cutout
+            // insets, so it never sits under the status bar, a punch-hole camera or the gesture bar
+            // (Android 15+ apps are edge-to-edge). Insets are re-dispatched on every fold, unfold or
+            // rotation, so the padding follows the current screen. The remote video stays full-bleed.
+            FrameLayout chrome = new FrameLayout(activity);
+            chrome.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            ViewCompat.setOnApplyWindowInsetsListener(chrome, (view, insets) -> {
+                Insets safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return insets;
+            });
+            overlay.addView(chrome);
+
             TextView placeholder = new TextView(activity);
             FrameLayout.LayoutParams placeholderParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -668,7 +684,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
             placeholder.setLayoutParams(placeholderParams);
             placeholder.setText("Waiting for remote video...");
             placeholder.setTextColor(Color.WHITE);
-            overlay.addView(placeholder);
+            chrome.addView(placeholder);
 
             VideoTextureView localView = new VideoTextureView(activity);
             FrameLayout.LayoutParams localParams = new FrameLayout.LayoutParams(dp(120), dp(180));
@@ -679,29 +695,25 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
             localView.setVisibility(View.GONE);
             localView.setOpaque(false);
             localView.setMirror(true);
-            overlay.addView(localView);
+            chrome.addView(localView);
 
             TextView stateLabel = new TextView(activity);
             FrameLayout.LayoutParams stateParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             );
-            stateParams.gravity = Gravity.BOTTOM;
-            stateParams.leftMargin = dp(16);
-            stateParams.rightMargin = dp(16);
+            stateParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
             stateParams.bottomMargin = dp(88);
             stateLabel.setLayoutParams(stateParams);
             stateLabel.setTextColor(Color.WHITE);
-            overlay.addView(stateLabel);
+            chrome.addView(stateLabel);
 
             LinearLayout controls = new LinearLayout(activity);
             controls.setOrientation(LinearLayout.HORIZONTAL);
             controls.setGravity(Gravity.CENTER_VERTICAL);
             controls.setWeightSum(3f);
             FrameLayout.LayoutParams controlsParams = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-            controlsParams.gravity = Gravity.BOTTOM;
-            controlsParams.leftMargin = dp(16);
-            controlsParams.rightMargin = dp(16);
+            controlsParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
             controlsParams.bottomMargin = dp(20);
             controls.setLayoutParams(controlsParams);
 
@@ -718,7 +730,21 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
             controls.addView(mic);
             controls.addView(camera);
             controls.addView(leave);
-            overlay.addView(controls);
+            chrome.addView(controls);
+
+            // Keep the status line and controls inside the safe area and capped on wide (unfolded)
+            // screens. Recomputed on every layout pass, so a live fold/unfold resizes them.
+            chrome.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                int width = CallOverlayLayout.controlsWidth(
+                    right - left,
+                    view.getPaddingLeft(),
+                    view.getPaddingRight(),
+                    dp(CallOverlayLayout.SIDE_MARGIN_DP),
+                    dp(CallOverlayLayout.MAX_CONTROLS_WIDTH_DP)
+                );
+                applyWidth(stateLabel, width);
+                applyWidth(controls, width);
+            });
 
             callOverlayView = overlay;
             remoteVideoView = remoteView;
@@ -729,8 +755,19 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
             cameraButton = camera;
 
             root.addView(overlay);
+            ViewCompat.requestApplyInsets(chrome);
             setWebViewTransparent(true);
         });
+    }
+
+    private static void applyWidth(View view, int width) {
+        ViewGroup.LayoutParams params = view.getLayoutParams();
+        if (params == null || params.width == width) {
+            return;
+        }
+        params.width = width;
+        // Called from a layout callback: apply on the next frame instead of mid-layout.
+        view.post(() -> view.setLayoutParams(params));
     }
 
     private Button createControlButton(Context context) {
