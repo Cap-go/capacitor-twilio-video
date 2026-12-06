@@ -54,7 +54,7 @@ import java.util.Locale;
 )
 public class CapacitorTwilioVideoPlugin extends Plugin {
 
-    private final String pluginVersion = "9.0.0";
+    private final String pluginVersion = "9.1.0";
 
     private static final String PREFS_NAME = "CapacitorTwilioVideoPrefs";
     private static final String ACCESS_TOKEN_KEY = "CapacitorTwilioVideoCachedAccessToken";
