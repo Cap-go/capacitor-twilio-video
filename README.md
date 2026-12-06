@@ -30,6 +30,7 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 
 ## Key features
 
+- **Foldable ready**: call controls stay inside the safe area. See [Foldables, tablets and split screen](#foldables-tablets-and-split-screen).
 - **Token handling**: `login()` caches a Twilio access token, `isLoggedIn()` and `logout()`.
 - **Rooms**: `joinRoom()` presents the native call surface and `leaveRoom()` exits.
 - **Media controls**: `setMicrophoneEnabled()` and `setCameraEnabled()`.
@@ -64,6 +65,13 @@ npx cap sync
 Capacitor 9 needs Node.js 24+, iOS 16+ (Xcode 27) and Android minSdk 26 / compileSdk 37. Follow the official [Capacitor 9 update guide](https://capacitorjs.com/docs/updating/9-0) for the app side changes.
 
 No plugin API was removed: the JavaScript API of v9 is the same as v8.
+
+## Foldables, tablets and split screen
+
+The call controls and other overlay chrome stay inside the safe area on folded and unfolded screens. Remote video stays full-bleed.
+
+- **iPhone Duo**: tested on the iPhone Duo simulator (iOS 27.2) on the folded cover screen and the unfolded inner screen.
+- **Android foldables (Galaxy Z Fold, Pixel Fold), tablets and multi-window**: the overlay controls are padded by the system bar and display cutout insets, which are re-applied on every fold, unfold or rotation.
 
 ## Installation
 
