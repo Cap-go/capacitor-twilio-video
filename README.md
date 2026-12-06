@@ -322,6 +322,7 @@ The repository includes [`example-app`](./example-app) with a Twilio test panel 
 * [`addListener('roomReconnecting', ...)`](#addlistenerroomreconnecting-)
 * [`addListener('roomReconnected', ...)`](#addlistenerroomreconnected-)
 * [`removeAllListeners()`](#removealllisteners)
+* [`getPluginVersion()`](#getpluginversion)
 * [Interfaces](#interfaces)
 
 </docgen-index>
@@ -618,6 +619,21 @@ removeAllListeners() => Promise<void>
 ```
 
 Remove every listener registered through this plugin instance.
+
+--------------------
+
+
+### getPluginVersion()
+
+```typescript
+getPluginVersion() => Promise<{ version: string; }>
+```
+
+Get the native Capacitor plugin version.
+
+**Returns:** <code>Promise&lt;{ version: string; }&gt;</code>
+
+**Since:** 9.0.0
 
 --------------------
 

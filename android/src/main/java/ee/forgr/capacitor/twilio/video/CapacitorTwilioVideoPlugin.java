@@ -51,6 +51,8 @@ import java.util.Locale;
 )
 public class CapacitorTwilioVideoPlugin extends Plugin {
 
+    private final String pluginVersion = "9.0.0";
+
     private static final String PREFS_NAME = "CapacitorTwilioVideoPrefs";
     private static final String ACCESS_TOKEN_KEY = "CapacitorTwilioVideoCachedAccessToken";
 
@@ -557,6 +559,17 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
         JSObject result = new JSObject();
         result.put("value", implementation.echo(value));
         call.resolve(result);
+    }
+
+    @PluginMethod
+    public void getPluginVersion(final PluginCall call) {
+        try {
+            final JSObject ret = new JSObject();
+            ret.put("version", this.pluginVersion);
+            call.resolve(ret);
+        } catch (final Exception e) {
+            call.reject("Could not get plugin version", e);
+        }
     }
 
     private boolean hasMicrophonePermission() {

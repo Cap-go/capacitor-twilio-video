@@ -65,4 +65,8 @@ export class CapacitorTwilioVideoWeb extends WebPlugin implements CapacitorTwili
   async requestCameraPermission(): Promise<{ granted: boolean }> {
     throw this.unimplemented('Not implemented on web.');
   }
+
+  async getPluginVersion(): Promise<{ version: string }> {
+    return { version: 'web' };
+  }
 }

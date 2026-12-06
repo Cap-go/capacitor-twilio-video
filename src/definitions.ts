@@ -121,6 +121,14 @@ export interface CapacitorTwilioVideoPlugin {
    * Remove every listener registered through this plugin instance.
    */
   removeAllListeners(): Promise<void>;
+
+  /**
+   * Get the native Capacitor plugin version.
+   *
+   * @returns Promise that resolves with the plugin version
+   * @since 9.0.0
+   */
+  getPluginVersion(): Promise<{ version: string }>;
 }
 
 export interface PluginListenerHandle {
