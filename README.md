@@ -330,6 +330,7 @@ The repository includes [`example-app`](./example-app) with a Twilio test panel 
 * [`addListener('roomReconnecting', ...)`](#addlistenerroomreconnecting-)
 * [`addListener('roomReconnected', ...)`](#addlistenerroomreconnected-)
 * [`removeAllListeners()`](#removealllisteners)
+* [`getPluginVersion()`](#getpluginversion)
 * [Interfaces](#interfaces)
 
 </docgen-index>
@@ -626,6 +627,26 @@ removeAllListeners() => Promise<void>
 ```
 
 Remove every listener registered through this plugin instance.
+
+--------------------
+
+
+### getPluginVersion()
+
+```typescript
+getPluginVersion() => Promise<{ version: string; }>
+```
+
+Get the native Capacitor plugin version.
+
+On web, resolves with `{ version: 'web' }`.
+
+On a native binary built before this method existed (9.1.0), the call rejects with
+code `UNIMPLEMENTED`: treat that as a plugin version older than 9.1.0.
+
+**Returns:** <code>Promise&lt;{ version: string; }&gt;</code>
+
+**Since:** 9.1.0
 
 --------------------
 

@@ -14,6 +14,7 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
 
     public let identifier = "CapacitorTwilioVideoPlugin"
     public let jsName = "CapacitorTwilioVideo"
+    private let pluginVersion: String = "9.0.0"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "login", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "logout", returnType: CAPPluginReturnPromise),
@@ -26,7 +27,8 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
         CAPPluginMethod(name: "checkMicrophonePermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "requestMicrophonePermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "checkCameraPermission", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "requestCameraPermission", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "requestCameraPermission", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getPluginVersion", returnType: CAPPluginReturnPromise)
     ]
 
     let implementation = CapacitorTwilioVideo()
@@ -236,6 +238,10 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
                 call.resolve(["granted": granted])
             }
         }
+    }
+
+    @objc func getPluginVersion(_ call: CAPPluginCall) {
+        call.resolve(["version": self.pluginVersion])
     }
 
     // MARK: RoomDelegate
