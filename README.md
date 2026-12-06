@@ -30,7 +30,7 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 
 ## Key features
 
-- **Foldable ready**: tested on iPhone Duo folded, unfolded and while folding. See [Foldables, tablets and split screen](#foldables-tablets-and-split-screen).
+- **Foldable ready**: call controls stay inside the safe area. See [Foldables, tablets and split screen](#foldables-tablets-and-split-screen).
 - **Token handling**: `login()` caches a Twilio access token, `isLoggedIn()` and `logout()`.
 - **Rooms**: `joinRoom()` presents the native call surface and `leaveRoom()` exits.
 - **Media controls**: `setMicrophoneEnabled()` and `setCameraEnabled()`.
@@ -68,10 +68,10 @@ No plugin API was removed: the JavaScript API of v9 is the same as v8.
 
 ## Foldables, tablets and split screen
 
-The native call overlay stays inside the safe area on folded and unfolded screens.
+The call controls and other overlay chrome stay inside the safe area on folded and unfolded screens. Remote video stays full-bleed.
 
-- **iPhone Duo**: tested on the folded cover screen, the unfolded inner screen, and while folding and unfolding live.
-- **Android foldables (Galaxy Z Fold, Pixel Fold), tablets and multi-window**: The plugin follows the live window size instead of a size cached at launch.
+- **iPhone Duo**: tested on the iPhone Duo simulator (iOS 27.2) on the folded cover screen and the unfolded inner screen.
+- **Android foldables (Galaxy Z Fold, Pixel Fold), tablets and multi-window**: the overlay controls are padded by the system bar and display cutout insets, which are re-applied on every fold, unfold or rotation.
 
 ## Installation
 
