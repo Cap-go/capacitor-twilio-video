@@ -307,8 +307,6 @@ The repository includes [`example-app`](./example-app) with a Twilio test panel 
 - toggling microphone and camera state,
 - and inspecting emitted room events in real time.
 
-## API
-
 <!-- capgo-related-plugins:start -->
 ## Related Capgo Plugins
 
@@ -325,6 +323,8 @@ If you only need one isolated capability from this plugin without the full featu
 - [`@capgo/capacitor-realtimekit`](https://github.com/Cap-go/capacitor-realtimekit) ([docs](https://capgo.app/docs/plugins/realtimekit/)) — Cloudflare Calls / RealtimeKit built-in meeting UI. Alternative full-SDK calling backend to Twilio.
 
 <!-- capgo-related-plugins:end -->
+
+## API
 
 <docgen-index>
 
