@@ -1,0 +1,18 @@
+{
+  "selfRepo": "Cap-go/capacitor-twilio-video",
+  "selfPlugin": "@capgo/capacitor-twilio-video",
+  "peers": [
+    {
+      "peerRepo": "Cap-go/capacitor-twilio-voice",
+      "peerBranch": "main",
+      "peerPlugin": "@capgo/capacitor-twilio-voice",
+      "role": "parent",
+      "sharedScope": [
+        "Twilio real-time audio call lifecycle, mute/audio routing, and token login"
+      ],
+      "outOfScope": [],
+      "lastReviewedPeerSha": "7a7f0635c66e01c5878918dd0e9ecd290b2c8665",
+      "recordedAt": "2026-12-11T12:00:00.000Z"
+    }
+  ]
+}
