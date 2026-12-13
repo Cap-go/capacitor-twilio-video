@@ -321,7 +321,6 @@ If you only need one isolated capability from this plugin without the full featu
 - [`@capgo/capacitor-incoming-call-kit`](https://github.com/Cap-go/capacitor-incoming-call-kit) ([docs](https://capgo.app/docs/plugins/incoming-call-kit/)) — Standalone iOS CallKit + Android full-screen incoming call UI for any VoIP/WebRTC backend. Use with Twilio, LiveKit, Agora, or custom WebRTC to ring devices natively.
 - [`@capgo/capacitor-stream-call`](https://github.com/Cap-go/capacitor-streamcall) ([docs](https://capgo.app/docs/plugins/streamcall/)) — GetStream Video/Audio calling SDK integration. Alternative full-SDK calling backend to Twilio.
 - [`@capgo/capacitor-realtimekit`](https://github.com/Cap-go/capacitor-realtimekit) ([docs](https://capgo.app/docs/plugins/realtimekit/)) — Cloudflare Calls / RealtimeKit built-in meeting UI. Alternative full-SDK calling backend to Twilio.
-
 <!-- capgo-related-plugins:end -->
 
 ## API
