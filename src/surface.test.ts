@@ -297,6 +297,27 @@ describe('TwilioVideoSurface on native platforms', () => {
     expect(kept.participantSid).toBe('PA_A');
   });
 
+  test('a failed state query after a remount keeps the previous selector in same-layer mode', async () => {
+    const native = mockNative();
+    const surface = new TwilioVideoSurface(makeMockElement('DIV'), { trackType: 'remote', participantSid: 'PA_A' });
+    await surface.start();
+
+    getSurfaceViewState.mockRejectedValueOnce(new Error('query failed'));
+    await expect(surface.setTrack({ trackType: 'local' })).rejects.toThrow('query failed');
+    expect(native.mount).toHaveBeenCalledTimes(2);
+    // The previous view and the remounted one are both released.
+    expect(native.unmount).toHaveBeenCalledTimes(2);
+    expect(surface.isRunning).toBe(false);
+    expect(surface.resolvedPlacement).toBeNull();
+    const kept = await surface.getState();
+    expect(kept.trackType).toBe('remote');
+    expect(kept.participantSid).toBe('PA_A');
+
+    const switched = await surface.setTrack({ participantSid: 'PA_B' });
+    expect(switched.trackType).toBe('remote');
+    expect(switched.participantSid).toBe('PA_B');
+  });
+
   test('a selector from the options bag is used first and stays cleared after a remount', async () => {
     const native = mockNative();
     const mounted: unknown[] = [];

@@ -300,13 +300,14 @@ export class TwilioVideoSurface {
           return this.detachedState();
         }
         await this.startSameLayerMode();
+        // Awaited here so a failed state query also rolls back.
+        return await this.getState();
       } catch (error) {
         this.trackType = previousTrackType;
         this.participantSid = previousParticipantSid;
         await this.abortAfterFailure();
         throw error;
       }
-      return this.getState();
     });
   }
 
