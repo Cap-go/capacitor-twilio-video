@@ -33,11 +33,8 @@ final class TwilioVideoFrameSize {
         return true;
     }
 
-    synchronized int getWidth() {
-        return width;
-    }
-
-    synchronized int getHeight() {
-        return height;
+    /** Returns {@code {width, height}}, read together so both values describe the same frame. */
+    synchronized int[] getSize() {
+        return new int[] { width, height };
     }
 }

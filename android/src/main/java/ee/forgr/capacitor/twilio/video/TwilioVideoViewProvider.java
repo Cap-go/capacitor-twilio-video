@@ -119,8 +119,9 @@ public final class TwilioVideoViewProvider implements NativeViewProvider {
             boolean attached = entry != null && entry.attachedTrack != null;
             Map<String, Object> state = new HashMap<>();
             state.put("attached", attached);
-            state.put("width", attached ? entry.videoView.frameSize.getWidth() : 0);
-            state.put("height", attached ? entry.videoView.frameSize.getHeight() : 0);
+            int[] size = attached ? entry.videoView.frameSize.getSize() : new int[] { 0, 0 };
+            state.put("width", size[0]);
+            state.put("height", size[1]);
             if (entry != null) {
                 state.put("trackType", entry.trackType);
                 state.put("participantSid", entry.participantSid != null ? entry.participantSid : "");
