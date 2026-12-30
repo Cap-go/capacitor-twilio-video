@@ -1,11 +1,15 @@
 import { Capacitor } from '@capacitor/core';
-import {
+// Type-only on purpose: the package defines a custom element at module scope, so it must never be
+// evaluated during SSR or in Node. The runtime module is loaded lazily by `start()`.
+import type {
   NativeSurfaceClient,
   NativeViewController,
-  type NativeViewPlacement,
-  type SendSurfaceCommandResult,
-  type SurfaceTelemetry,
+  NativeViewPlacement,
+  SendSurfaceCommandResult,
+  SurfaceTelemetry,
 } from '@capgo/capacitor-native-surface';
+
+import { CapacitorTwilioVideo } from './plugin';
 
 /**
  * Rendering mode for {@link TwilioVideoSurface}.
@@ -35,6 +39,7 @@ export type TwilioVideoSurfaceResizeMode = 'cover' | 'contain' | 'fill';
 export interface TwilioVideoSurfaceTrackTarget {
   /**
    * Whether to render the local camera track or a remote participant track.
+   * Omit to keep the current track type.
    */
   trackType?: TwilioVideoTrackType;
   /**
@@ -50,8 +55,18 @@ export interface TwilioVideoSurfaceTrackTarget {
 export interface TwilioVideoSurfaceState {
   trackType: TwilioVideoTrackType;
   participantSid?: string;
+  /**
+   * Whether a live Twilio video track is currently attached to the surface. A running surface that is
+   * still waiting for its track reports `false`. Always `false` on web.
+   */
   attached: boolean;
+  /**
+   * Width of the attached video in pixels, `0` when unknown.
+   */
   width: number;
+  /**
+   * Height of the attached video in pixels, `0` when unknown.
+   */
   height: number;
 }
 
@@ -110,9 +125,12 @@ export interface TwilioVideoSurfaceOptions {
    */
   bitrate?: number;
   /**
-   * Prefer OffscreenCanvas Web Worker decoding in Mode A `'canvas'` streaming.
+   * Decode in an OffscreenCanvas Web Worker in Mode A `'canvas'` streaming.
    *
-   * @default true
+   * Worker decoding permanently transfers control of the canvas, so a canvas you own can only be started
+   * once with `useWorker: true`. It therefore defaults to `false` when you pass your own
+   * `HTMLCanvasElement`, which keeps `stop()` then `start()` working, and to `true` when the surface
+   * creates (and recreates) the canvas inside the element you pass.
    */
   useWorker?: boolean;
   /**
@@ -180,6 +198,9 @@ export class TwilioVideoSurface {
   private participantSid?: string;
   private _resolvedPlacement: NativeViewPlacement | null = null;
   private _running = false;
+  private _visible = true;
+  private pendingStops = 0;
+  private lifecycle: Promise<unknown> = Promise.resolve();
 
   constructor(element: HTMLCanvasElement | HTMLElement, options: TwilioVideoSurfaceOptions = {}) {
     this.targetElement = element;
@@ -191,7 +212,7 @@ export class TwilioVideoSurface {
   }
 
   public get isRunning(): boolean {
-    return this._running;
+    return this._running && this.pendingStops === 0;
   }
 
   public get resolvedPlacement(): NativeViewPlacement | null {
@@ -201,109 +222,115 @@ export class TwilioVideoSurface {
   /**
    * Start streaming (Mode A `'canvas'`) or mount the native Twilio `VideoView` (Mode B `'same-layer'`).
    */
-  public async start(): Promise<void> {
-    if (this._running) {
-      return;
-    }
-    this._running = true;
-
-    try {
-      if (this.mode === 'canvas') {
-        await this.startCanvasMode();
-      } else {
-        await this.startSameLayerMode();
+  public start(): Promise<void> {
+    return this.enqueue(async () => {
+      if (this._running) {
+        return;
       }
-    } catch (error) {
-      this._running = false;
-      this.cleanupManagedCanvas();
-      throw error;
-    }
+      this._running = true;
+
+      try {
+        if (this.mode === 'canvas') {
+          await this.startCanvasMode();
+        } else {
+          await this.startSameLayerMode();
+        }
+      } catch (error) {
+        await this.abortAfterFailure();
+        throw error;
+      }
+    });
   }
 
   /**
    * Stop streaming or unmount the native Twilio `VideoView` and release resources.
    */
-  public async stop(): Promise<void> {
-    if (!this._running) {
-      return;
-    }
-    this._running = false;
-    this._resolvedPlacement = null;
-
-    const activeClient = this.client;
-    this.client = null;
-    if (activeClient) {
-      await activeClient.stop();
-    }
-
-    const activeController = this.viewController;
-    this.viewController = null;
-    if (activeController) {
-      await activeController.unmount();
-    }
-
-    this.cleanupManagedCanvas();
+  public stop(): Promise<void> {
+    this.pendingStops += 1;
+    return this.enqueue(async () => {
+      this.pendingStops -= 1;
+      if (!this._running) {
+        return;
+      }
+      this._running = false;
+      await this.releaseResources();
+    });
   }
 
   /**
    * Switch which local or remote participant track this surface renders.
+   *
+   * Omitting `participantSid` clears the current participant selector.
    */
-  public async setTrack(target: TwilioVideoSurfaceTrackTarget): Promise<TwilioVideoSurfaceState> {
-    if (target.trackType !== undefined) {
-      this.trackType = target.trackType === 'local' ? 'local' : 'remote';
-    }
-    if ('participantSid' in target) {
-      this.participantSid = target.participantSid?.trim() || undefined;
-    }
-
-    if (!this._running) {
-      return this.localStateSnapshot(false);
-    }
-
-    if (this.mode === 'canvas' && this.client) {
-      if (!Capacitor.isNativePlatform()) {
-        return this.localStateSnapshot(false);
+  public setTrack(target: TwilioVideoSurfaceTrackTarget): Promise<TwilioVideoSurfaceState> {
+    return this.enqueue(async () => {
+      if (target.trackType !== undefined) {
+        this.trackType = target.trackType === 'local' ? 'local' : 'remote';
       }
-      const payload: Record<string, string> = {
-        trackType: this.trackType,
-        participantSid: this.participantSid ?? '',
-      };
-      const response = await this.client.sendCommand('setTrack', payload);
-      return this.parseStateResponse(response);
-    }
+      this.participantSid = target.participantSid?.trim() || undefined;
 
-    if (this.mode === 'same-layer' && this.viewController) {
-      await this.viewController.unmount();
+      if (!this.isRunning) {
+        return this.detachedState();
+      }
+
+      if (this.mode === 'canvas') {
+        if (!this.client || !Capacitor.isNativePlatform()) {
+          return this.detachedState();
+        }
+        const response = await this.client.sendCommand('setTrack', {
+          trackType: this.trackType,
+          participantSid: this.participantSid ?? '',
+        });
+        return this.parseState(response.result);
+      }
+
+      const previousController = this.viewController;
       this.viewController = null;
-      await this.startSameLayerMode();
-    }
-
-    return this.localStateSnapshot(true);
+      this._resolvedPlacement = null;
+      try {
+        await previousController?.unmount();
+        if (this.pendingStops > 0) {
+          // stop() was requested while unmounting: do not bring the native view back.
+          return this.detachedState();
+        }
+        await this.startSameLayerMode();
+      } catch (error) {
+        await this.abortAfterFailure();
+        throw error;
+      }
+      return this.getState();
+    });
   }
 
   /**
-   * Query the current track attachment state from the native producer (Mode A) or local state (Mode B).
+   * Query the current track attachment state from the native producer (Mode A) or native view (Mode B).
    */
   public async getState(): Promise<TwilioVideoSurfaceState> {
-    if (this.mode === 'canvas' && this.client && this._running && Capacitor.isNativePlatform()) {
-      const response = await this.client.sendCommand('getState');
-      return this.parseStateResponse(response);
+    if (!this.isRunning || !Capacitor.isNativePlatform()) {
+      return this.detachedState();
     }
-    return this.localStateSnapshot(this._running);
+    if (this.mode === 'canvas') {
+      if (!this.client) {
+        return this.detachedState();
+      }
+      const response = await this.client.sendCommand('getState');
+      return this.parseState(response.result);
+    }
+    const state = await CapacitorTwilioVideo.getSurfaceViewState({ surfaceId: this.surfaceId });
+    return this.parseState({ ...state });
   }
 
   /**
    * Toggle visibility without tearing down the surface or native view.
+   * The requested visibility is kept across `setTrack()` and restarts.
    */
   public async setVisible(visible: boolean): Promise<void> {
-    if (this.viewController) {
-      await this.viewController.setVisible(visible);
+    this._visible = visible;
+    if (this.mode === 'canvas') {
+      this.applyCanvasVisibility();
       return;
     }
-    const target = this.managedCanvas ?? this.targetElement;
-    if (target.style) {
-      target.style.visibility = visible ? '' : 'hidden';
-    }
+    await this.viewController?.setVisible(visible);
   }
 
   /**
@@ -333,7 +360,11 @@ export class TwilioVideoSurface {
   }
 
   private async startCanvasMode(): Promise<void> {
+    const { NativeSurfaceClient } = await import('@capgo/capacitor-native-surface');
     const canvas = this.resolveCanvasElement();
+    if (!this._visible) {
+      this.applyCanvasVisibility();
+    }
     const client = new NativeSurfaceClient(canvas, {
       surfaceId: this.surfaceId,
       producer: TwilioVideoSurface.PRODUCER_TYPE,
@@ -341,7 +372,7 @@ export class TwilioVideoSurface {
       height: this.options.height,
       fps: this.options.fps ?? 30,
       bitrate: this.options.bitrate ?? 4_000_000,
-      useWorker: this.options.useWorker,
+      useWorker: this.options.useWorker ?? this.managedCanvas !== null,
       forwardInput: this.options.forwardInput ?? false,
       autoResize: this.options.autoResize ?? false,
       options: this.buildNativeOptions(),
@@ -353,6 +384,7 @@ export class TwilioVideoSurface {
   }
 
   private async startSameLayerMode(): Promise<void> {
+    const { NativeViewController } = await import('@capgo/capacitor-native-surface');
     const controller = new NativeViewController(this.targetElement, {
       surfaceId: this.surfaceId,
       viewType: TwilioVideoSurface.VIEW_TYPE,
@@ -362,6 +394,49 @@ export class TwilioVideoSurface {
     });
     this.viewController = controller;
     this._resolvedPlacement = await controller.mount();
+    if (!this._visible) {
+      await controller.setVisible(false);
+    }
+  }
+
+  /**
+   * Run lifecycle operations one at a time, so a pending track change can never outlive a `stop()`.
+   */
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.lifecycle.then(operation);
+    this.lifecycle = result.catch(() => undefined);
+    return result;
+  }
+
+  private async releaseResources(): Promise<void> {
+    const activeClient = this.client;
+    const activeController = this.viewController;
+    this.client = null;
+    this.viewController = null;
+    this._resolvedPlacement = null;
+    try {
+      await activeClient?.stop();
+      await activeController?.unmount();
+    } finally {
+      this.cleanupManagedCanvas();
+    }
+  }
+
+  /**
+   * Release everything that was partially started. Cleanup errors are dropped so callers can rethrow
+   * the original failure.
+   */
+  private async abortAfterFailure(): Promise<void> {
+    this._running = false;
+    await this.releaseResources().catch(() => undefined);
+  }
+
+  private applyCanvasVisibility(): void {
+    // Without a canvas yet (managed canvas before start), the stored visibility is applied by start().
+    const target = this.managedCanvas ?? (isCanvasElement(this.targetElement) ? this.targetElement : null);
+    if (target?.style) {
+      target.style.visibility = this._visible ? '' : 'hidden';
+    }
   }
 
   private buildNativeOptions(): Record<string, string> {
@@ -405,26 +480,25 @@ export class TwilioVideoSurface {
     }
   }
 
-  private localStateSnapshot(attached: boolean): TwilioVideoSurfaceState {
+  private detachedState(): TwilioVideoSurfaceState {
     return {
       trackType: this.trackType,
       participantSid: this.participantSid,
-      attached,
+      attached: false,
       width: 0,
       height: 0,
     };
   }
 
-  private parseStateResponse(response: SendSurfaceCommandResult): TwilioVideoSurfaceState {
-    const result = response.result ?? {};
-    const trackType = result.trackType === 'local' ? 'local' : this.trackType;
-    const rawSid = typeof result.participantSid === 'string' ? result.participantSid.trim() : '';
+  private parseState(result: Record<string, unknown> = {}): TwilioVideoSurfaceState {
+    const { trackType, participantSid, attached, width, height } = result;
     return {
-      trackType,
-      participantSid: rawSid || this.participantSid,
-      attached: Boolean(result.attached),
-      width: typeof result.width === 'number' ? result.width : 0,
-      height: typeof result.height === 'number' ? result.height : 0,
+      trackType: trackType === 'local' || trackType === 'remote' ? trackType : this.trackType,
+      // An empty selector is a valid native answer: it means "first subscribed remote track".
+      participantSid: typeof participantSid === 'string' ? participantSid.trim() || undefined : this.participantSid,
+      attached: Boolean(attached),
+      width: typeof width === 'number' ? width : 0,
+      height: typeof height === 'number' ? height : 0,
     };
   }
 }

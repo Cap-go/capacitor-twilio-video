@@ -6,7 +6,9 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
+import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -47,6 +49,9 @@ import com.twilio.video.VideoTextureView;
 import com.twilio.video.VideoView;
 import java.util.Collections;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 @CapacitorPlugin(
     name = "CapacitorTwilioVideo",
@@ -348,6 +353,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
     @PluginMethod
     public void logout(PluginCall call) {
         disconnectCurrentRoom();
+        awaitPendingMainThreadWork();
         implementation.clearSession();
         SharedPreferences preferences = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         preferences.edit().remove(ACCESS_TOKEN_KEY).apply();
@@ -444,6 +450,22 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
         JSObject result = new JSObject();
         result.put("success", true);
         call.resolve(result);
+    }
+
+    @PluginMethod
+    public void getSurfaceViewState(PluginCall call) {
+        String surfaceId = call.getString("surfaceId");
+        if (surfaceId == null || surfaceId.isEmpty()) {
+            call.reject("surfaceId is required");
+            return;
+        }
+        TwilioVideoViewProvider.getInstance().queryState(surfaceId, (state) -> {
+            JSObject result = new JSObject();
+            for (Map.Entry<String, Object> entry : state.entrySet()) {
+                result.put(entry.getKey(), entry.getValue());
+            }
+            call.resolve(result);
+        });
     }
 
     @PluginMethod
@@ -675,6 +697,26 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
         implementation.endRoomMediaCapture();
         TwilioVideoSurfaceBridge.getInstance().clearAllTracks();
         teardownCallUI();
+    }
+
+    /**
+     * Local surfaces and the call overlay detach from the local track on the main thread. Wait for that
+     * queued work before releasing the track, because a released track rejects sink changes. The wait is
+     * bounded: late detachments are still handled by {@link TwilioVideoSurfaceBridge#removeSink}.
+     */
+    private void awaitPendingMainThreadWork() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return;
+        }
+        CountDownLatch drained = new CountDownLatch(1);
+        new Handler(Looper.getMainLooper()).post(drained::countDown);
+        try {
+            if (!drained.await(2, TimeUnit.SECONDS)) {
+                Log.w("TwilioVideoSurface", "Timed out waiting for video views to detach before logout");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void runOnMain(Runnable action) {
@@ -951,7 +993,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
 
             if (renderedLocalVideoTrack != localTrack) {
                 if (renderedLocalVideoTrack != null) {
-                    renderedLocalVideoTrack.removeSink(localVideoView);
+                    TwilioVideoSurfaceBridge.removeSink(renderedLocalVideoTrack, localVideoView);
                 }
                 localTrack.addSink(localVideoView);
                 renderedLocalVideoTrack = localTrack;
@@ -1017,7 +1059,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
     private void detachLocalRenderer() {
         runOnMain(() -> {
             if (localVideoView != null && renderedLocalVideoTrack != null) {
-                renderedLocalVideoTrack.removeSink(localVideoView);
+                TwilioVideoSurfaceBridge.removeSink(renderedLocalVideoTrack, localVideoView);
             }
             renderedLocalVideoTrack = null;
         });

@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
 
 class MockHTMLElement {}
 
@@ -17,6 +17,13 @@ if (typeof (globalThis as Record<string, unknown>).window === 'undefined') {
   };
 }
 
+const getSurfaceViewState = mock(
+  async (): Promise<Record<string, unknown>> => ({ attached: false, trackType: 'remote', width: 0, height: 0 }),
+);
+mock.module('./plugin', () => ({ CapacitorTwilioVideo: { getSurfaceViewState } }));
+
+const { Capacitor } = await import('@capacitor/core');
+const { NativeSurfaceClient, NativeViewController } = await import('@capgo/capacitor-native-surface');
 const { TwilioVideoSurface } = await import('./surface');
 
 function makeMockElement(tagName: string): HTMLElement {
@@ -106,5 +113,164 @@ describe('TwilioVideoSurface', () => {
 
     await surface.stop();
     expect(surface.isRunning).toBe(false);
+  });
+});
+
+describe('TwilioVideoSurface on native platforms', () => {
+  const spies: { mockRestore: () => void }[] = [];
+
+  function deferred(): { promise: Promise<void>; resolve: () => void } {
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  function mockNative() {
+    const mount = spyOn(NativeViewController.prototype, 'mount').mockResolvedValue('same-layer');
+    const unmount = spyOn(NativeViewController.prototype, 'unmount').mockResolvedValue(undefined);
+    const setVisible = spyOn(NativeViewController.prototype, 'setVisible').mockResolvedValue(undefined);
+    const start = spyOn(NativeSurfaceClient.prototype, 'start').mockResolvedValue(undefined);
+    const stop = spyOn(NativeSurfaceClient.prototype, 'stop').mockResolvedValue(undefined);
+    const sendCommand = spyOn(NativeSurfaceClient.prototype, 'sendCommand').mockResolvedValue({ result: {} });
+    const isNative = spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+    spies.push(mount, unmount, setVisible, start, stop, sendCommand, isNative);
+    return { mount, unmount, setVisible, start, stop, sendCommand };
+  }
+
+  afterEach(() => {
+    spies.splice(0).forEach((spy) => spy.mockRestore());
+    getSurfaceViewState.mockClear();
+  });
+
+  test('importing the package does not need a DOM', () => {
+    const script = `
+      if (typeof HTMLElement !== 'undefined') throw new Error('unexpected DOM');
+      const m = await import('./index.ts');
+      if (!m.CapacitorTwilioVideo || !m.TwilioVideoSurface) throw new Error('missing exports');
+    `;
+    const result = Bun.spawnSync([process.execPath, '-e', script], { cwd: import.meta.dir });
+    expect(result.stderr.toString()).toBe('');
+    expect(result.exitCode).toBe(0);
+  });
+
+  test('releases a partially started canvas client and keeps the original error', async () => {
+    const native = mockNative();
+    native.start.mockRejectedValueOnce(new Error('renderer failed'));
+    native.stop.mockRejectedValueOnce(new Error('cleanup failed'));
+    const surface = new TwilioVideoSurface(makeMockElement('CANVAS'));
+
+    await expect(surface.start()).rejects.toThrow('renderer failed');
+    expect(native.stop).toHaveBeenCalledTimes(1);
+    expect(surface.isRunning).toBe(false);
+
+    await surface.start();
+    expect(surface.isRunning).toBe(true);
+  });
+
+  test('releases a partially mounted native view', async () => {
+    const native = mockNative();
+    native.mount.mockRejectedValueOnce(new Error('mount failed'));
+    const surface = new TwilioVideoSurface(makeMockElement('DIV'));
+
+    await expect(surface.start()).rejects.toThrow('mount failed');
+    expect(native.unmount).toHaveBeenCalledTimes(1);
+    expect(surface.isRunning).toBe(false);
+  });
+
+  test('does not remount the native view when stopped during a track change', async () => {
+    const native = mockNative();
+    const surface = new TwilioVideoSurface(makeMockElement('DIV'));
+    await surface.start();
+
+    const pendingUnmount = deferred();
+    native.unmount.mockReturnValueOnce(pendingUnmount.promise);
+    const change = surface.setTrack({ trackType: 'local' });
+    await Promise.resolve();
+    const stopped = surface.stop();
+    expect(surface.isRunning).toBe(false);
+    pendingUnmount.resolve();
+
+    expect((await change).attached).toBe(false);
+    await stopped;
+    expect(native.mount).toHaveBeenCalledTimes(1);
+    expect(surface.isRunning).toBe(false);
+  });
+
+  test('keeps the surface hidden across a track change', async () => {
+    const native = mockNative();
+    const surface = new TwilioVideoSurface(makeMockElement('DIV'));
+    await surface.start();
+    await surface.setVisible(false);
+    native.setVisible.mockClear();
+
+    await surface.setTrack({ trackType: 'local' });
+    expect(native.mount).toHaveBeenCalledTimes(2);
+    expect(native.setVisible.mock.calls).toEqual([[false]]);
+  });
+
+  test('reports same-layer attachment from the native view', async () => {
+    mockNative();
+    const surface = new TwilioVideoSurface(makeMockElement('DIV'), { surfaceId: 'tile' });
+    await surface.start();
+    expect((await surface.getState()).attached).toBe(false);
+    expect(getSurfaceViewState).toHaveBeenLastCalledWith({ surfaceId: 'tile' });
+
+    getSurfaceViewState.mockResolvedValueOnce({ attached: true, trackType: 'local', width: 640, height: 360 });
+    expect(await surface.setTrack({ trackType: 'local' })).toEqual({
+      trackType: 'local',
+      participantSid: undefined,
+      attached: true,
+      width: 640,
+      height: 360,
+    });
+  });
+
+  test('omitting the participant clears the previous selector', async () => {
+    const native = mockNative();
+    const surface = new TwilioVideoSurface(makeMockElement('CANVAS'), { participantSid: 'PA_OLD' });
+    await surface.start();
+
+    const state = await surface.setTrack({ trackType: 'remote' });
+    expect(native.sendCommand).toHaveBeenLastCalledWith('setTrack', { trackType: 'remote', participantSid: '' });
+    expect(state.participantSid).toBeUndefined();
+  });
+
+  test('trusts the track type and empty selector reported by the producer', async () => {
+    const native = mockNative();
+    const surface = new TwilioVideoSurface(makeMockElement('CANVAS'), { trackType: 'local', participantSid: 'PA_OLD' });
+    await surface.start();
+
+    native.sendCommand.mockResolvedValueOnce({ result: { trackType: 'remote', participantSid: '', attached: true } });
+    const reported = await surface.getState();
+    expect(reported.trackType).toBe('remote');
+    expect(reported.participantSid).toBeUndefined();
+    expect(reported.attached).toBe(true);
+
+    const fallback = await surface.getState();
+    expect(fallback.trackType).toBe('local');
+    expect(fallback.participantSid).toBe('PA_OLD');
+  });
+
+  test('uses worker rendering by default only for canvases it owns', async () => {
+    const native = mockNative();
+    const canvas = makeMockElement('CANVAS');
+    const div = makeMockElement('DIV');
+    (div as unknown as { ownerDocument: unknown }).ownerDocument = { createElement: () => makeMockElement('CANVAS') };
+    const useWorker: unknown[] = [];
+    native.start.mockImplementation(async function (this: unknown) {
+      useWorker.push((this as { options: { useWorker?: boolean } }).options.useWorker);
+    });
+
+    const surfaces = [
+      new TwilioVideoSurface(canvas),
+      new TwilioVideoSurface(div, { mode: 'canvas' }),
+      new TwilioVideoSurface(canvas, { useWorker: true }),
+    ];
+    for (const surface of surfaces) {
+      await surface.start();
+    }
+    expect(useWorker).toEqual([false, true, true]);
   });
 });

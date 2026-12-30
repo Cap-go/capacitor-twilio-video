@@ -1,5 +1,4 @@
 import CoreMedia
-import CoreVideo
 import Foundation
 import QuartzCore
 import TwilioVideo
@@ -13,8 +12,8 @@ import CapgoCapacitorNativeSurface
 #if canImport(CapgoNativeSurfaceCore) || canImport(CapgoCapacitorNativeSurface)
 
 /// Mode A GPU-to-Canvas producer (`twilio-video`) for `@capgo/capacitor-native-surface`.
-/// Implements Twilio's `VideoRenderer` and pushes each incoming `CVPixelBuffer` directly
-/// into `NativeSurfaceSink` for hardware H.264 -> WebCodecs `<canvas>` compositing.
+/// Implements Twilio's `VideoRenderer`, applies the frame orientation, mirror and resize options, and pushes
+/// each `CVPixelBuffer` into `NativeSurfaceSink` for hardware H.264 -> WebCodecs `<canvas>` compositing.
 public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer, VideoRenderer {
     public let producerType = "twilio-video"
     public var allowsDynamicBufferSize: Bool { true }
@@ -25,9 +24,15 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer, 
     private var bridgeObserverId: UUID?
     private var trackType = "remote"
     private var participantSid: String?
+    /// `nil` means "use the default for the current track type".
+    private var mirrorOverride: Bool?
+    private var resizeMode = TwilioVideoResizeMode.cover
+    private var outputWidth = 0
+    private var outputHeight = 0
+    private let frameProcessor = TwilioVideoFrameProcessor()
     private var isStopped = false
-    private var videoWidth: Int32 = 0
-    private var videoHeight: Int32 = 0
+    private var videoWidth = 0
+    private var videoHeight = 0
 
     override public init() {
         super.init()
@@ -47,6 +52,10 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer, 
         self.sink = sink
         self.trackType = resolvedType
         self.participantSid = resolvedSid
+        self.mirrorOverride = TwilioVideoSurfaceBridge.parseMirrorOverride(config.options["mirror"])
+        self.resizeMode = TwilioVideoResizeMode(option: config.options["resizeMode"] ?? config.options["scaleType"])
+        self.outputWidth = config.width
+        self.outputHeight = config.height
         self.isStopped = false
         self.bridgeObserverId = observerId
         stateLock.unlock()
@@ -70,6 +79,13 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer, 
         previousTrack?.removeRenderer(self)
     }
 
+    public func resize(width: Int, height: Int) {
+        stateLock.lock()
+        outputWidth = width
+        outputHeight = height
+        stateLock.unlock()
+    }
+
     public func handleCommand(_ command: String, payload: [String: String]) -> [String: Any]? {
         switch command {
         case "setTrack", "switchTrack":
@@ -87,30 +103,39 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer, 
     // MARK: - VideoRenderer
 
     public func renderFrame(_ frame: VideoFrame) {
+        // VideoOrientation counts the clockwise quarter turns needed to display the frame upright.
+        let quarterTurns = Int(frame.orientation.rawValue)
+        let isRotated = quarterTurns % 2 == 1
+
         stateLock.lock()
         let stopped = isStopped
         let currentSink = sink
+        videoWidth = isRotated ? frame.height : frame.width
+        videoHeight = isRotated ? frame.width : frame.height
+        let layout = TwilioVideoFrameLayout(
+            quarterTurns: quarterTurns,
+            mirror: TwilioVideoSurfaceBridge.resolveMirror(mirrorOverride, trackType: trackType),
+            resizeMode: resizeMode,
+            width: outputWidth,
+            height: outputHeight
+        )
         stateLock.unlock()
 
-        guard !stopped, let currentSink else {
+        guard !stopped, let currentSink,
+              let output = frameProcessor.process(frame.imageBuffer, layout: layout) else {
             return
         }
 
-        currentSink.pushPixelBuffer(frame.imageBuffer, presentationTimeMs: CACurrentMediaTime() * 1000.0)
+        currentSink.pushPixelBuffer(output, presentationTimeMs: CACurrentMediaTime() * 1000.0)
     }
 
     public func updateVideoSize(_ videoSize: CMVideoDimensions, orientation: VideoOrientation) {
-        _ = orientation
-        stateLock.lock()
-        videoWidth = videoSize.width
-        videoHeight = videoSize.height
-        stateLock.unlock()
+        // Size and orientation are read from every frame in `renderFrame(_:)`.
     }
 
     public func invalidateRenderer() {
-        stateLock.lock()
-        attachedTrack = nil
-        stateLock.unlock()
+        // Attachment is tracked by `reattachTrack()` and `stop()`. Twilio also calls this while a stale
+        // track is being removed, which must not clear the newly attached one.
     }
 
     // MARK: - Track Attachment
@@ -123,6 +148,12 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer, 
         if payload.keys.contains("participantSid") {
             participantSid = TwilioVideoSurfaceBridge.normalizeParticipantSid(payload["participantSid"])
         }
+        if payload.keys.contains("mirror") {
+            mirrorOverride = TwilioVideoSurfaceBridge.parseMirrorOverride(payload["mirror"])
+        }
+        if payload.keys.contains("resizeMode") {
+            resizeMode = TwilioVideoResizeMode(option: payload["resizeMode"])
+        }
         stateLock.unlock()
 
         reattachTrack()
@@ -134,8 +165,8 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer, 
         let currentType = trackType
         let currentSid = participantSid ?? ""
         let attached = attachedTrack != nil
-        let width = Int(videoWidth)
-        let height = Int(videoHeight)
+        let width = videoWidth
+        let height = videoHeight
         stateLock.unlock()
 
         return [
@@ -185,7 +216,18 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer, 
         let currentSink = sink
         stateLock.unlock()
 
-        nextTrack?.addRenderer(self)
+        if let nextTrack {
+            nextTrack.addRenderer(self)
+
+            // stop() or another track change may have run before addRenderer: drop the stale registration.
+            stateLock.lock()
+            let isStale = isStopped || attachedTrack !== nextTrack
+            stateLock.unlock()
+            if isStale {
+                nextTrack.removeRenderer(self)
+                return
+            }
+        }
         currentSink?.requestKeyFrame()
     }
 }

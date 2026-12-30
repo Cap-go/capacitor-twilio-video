@@ -48,7 +48,10 @@ public final class TwilioVideoViewProvider: NativeViewProvider {
         videoView.backgroundColor = .black
         videoView.clipsToBounds = true
         videoView.contentMode = Self.parseContentMode(options["resizeMode"] ?? options["scaleType"])
-        videoView.shouldMirror = Self.parseMirror(options["mirror"], trackType: trackType)
+        videoView.shouldMirror = TwilioVideoSurfaceBridge.resolveMirror(
+            TwilioVideoSurfaceBridge.parseMirrorOverride(options["mirror"]),
+            trackType: trackType
+        )
 
         let entry = MountedEntry(
             videoView: videoView,
@@ -74,6 +77,24 @@ public final class TwilioVideoViewProvider: NativeViewProvider {
         } else if let videoView = view as? VideoView {
             videoView.removeFromSuperview()
         }
+    }
+
+    /// Live attachment state of a mounted view.
+    @MainActor
+    func state(surfaceId: String) -> [String: Any] {
+        guard let entry = entries[surfaceId] else {
+            return ["attached": false, "width": 0, "height": 0]
+        }
+        let attached = entry.attachedTrack != nil
+        let size = entry.videoView.videoDimensions
+        let isRotated = entry.videoView.videoOrientation.rawValue % 2 == 1
+        return [
+            "attached": attached,
+            "trackType": entry.trackType,
+            "participantSid": entry.participantSid ?? "",
+            "width": attached ? Int(isRotated ? size.height : size.width) : 0,
+            "height": attached ? Int(isRotated ? size.width : size.height) : 0
+        ]
     }
 
     @MainActor
@@ -107,22 +128,14 @@ public final class TwilioVideoViewProvider: NativeViewProvider {
     }
 
     private static func parseContentMode(_ raw: String?) -> UIView.ContentMode {
-        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "contain", "aspectfit", "aspect_fit", "fit":
+        switch TwilioVideoResizeMode(option: raw) {
+        case .contain:
             return .scaleAspectFit
-        case "fill", "stretch":
+        case .fill:
             return .scaleToFill
-        default:
+        case .cover:
             return .scaleAspectFill
         }
-    }
-
-    private static func parseMirror(_ raw: String?, trackType: String) -> Bool {
-        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !normalized.isEmpty else {
-            return trackType == "local"
-        }
-        return normalized == "true" || normalized == "1" || normalized == "yes"
     }
 }
 

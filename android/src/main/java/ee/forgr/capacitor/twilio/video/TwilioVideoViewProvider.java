@@ -10,9 +10,12 @@ import app.capgo.nativesurface.core.NativeViewProvider;
 import com.twilio.video.VideoScaleType;
 import com.twilio.video.VideoTextureView;
 import com.twilio.video.VideoTrack;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+import tvi.webrtc.RendererCommon;
 
 /**
  * Mode B {@link NativeViewProvider} ({@code twilio-video-view}) hosting a Twilio
@@ -29,6 +32,9 @@ public final class TwilioVideoViewProvider implements NativeViewProvider {
         final VideoTextureView videoView;
 
         @NonNull
+        final TwilioVideoContainer container;
+
+        @NonNull
         final String trackType;
 
         @Nullable
@@ -40,8 +46,17 @@ public final class TwilioVideoViewProvider implements NativeViewProvider {
         @Nullable
         String observerId;
 
-        MountedEntry(@NonNull VideoTextureView videoView, @NonNull String trackType, @Nullable String participantSid) {
+        int frameWidth = 0;
+        int frameHeight = 0;
+
+        MountedEntry(
+            @NonNull VideoTextureView videoView,
+            @NonNull TwilioVideoContainer container,
+            @NonNull String trackType,
+            @Nullable String participantSid
+        ) {
             this.videoView = videoView;
+            this.container = container;
             this.trackType = trackType;
             this.participantSid = participantSid;
         }
@@ -80,13 +95,38 @@ public final class TwilioVideoViewProvider implements NativeViewProvider {
         VideoTextureView videoView = new VideoTextureView(context);
         videoView.setOpaque(false);
         videoView.setVideoScaleType(parseScaleType(scaleOption));
-        videoView.setMirror(parseMirror(options.get("mirror"), trackType));
+        videoView.setMirror(
+            TwilioVideoSurfaceOptions.resolveMirror(TwilioVideoSurfaceOptions.parseMirrorOverride(options.get("mirror")), trackType)
+        );
 
-        MountedEntry entry = new MountedEntry(videoView, trackType, participantSid);
+        TwilioVideoContainer container = new TwilioVideoContainer(
+            context,
+            videoView,
+            TwilioVideoSurfaceOptions.normalizeResizeMode(scaleOption)
+        );
+        MountedEntry entry = new MountedEntry(videoView, container, trackType, participantSid);
+        videoView.setListener(
+            new RendererCommon.RendererEvents() {
+                @Override
+                public void onFirstFrameRendered() {}
+
+                @Override
+                public void onFrameResolutionChanged(int width, int height, int rotation) {
+                    boolean rotated = rotation % 180 != 0;
+                    int displayWidth = rotated ? height : width;
+                    int displayHeight = rotated ? width : height;
+                    runOnMain(() -> {
+                        entry.frameWidth = displayWidth;
+                        entry.frameHeight = displayHeight;
+                        container.setFrameSize(displayWidth, displayHeight);
+                    });
+                }
+            }
+        );
         entry.observerId = TwilioVideoSurfaceBridge.getInstance().addObserver(() -> runOnMain(() -> syncEntry(surfaceId)));
         entries.put(surfaceId, entry);
         syncEntry(surfaceId);
-        return videoView;
+        return container;
     }
 
     @Override
@@ -95,6 +135,25 @@ public final class TwilioVideoViewProvider implements NativeViewProvider {
         if (entry != null) {
             cleanupEntry(entry);
         }
+    }
+
+    /**
+     * Reports the live attachment state of a mounted view. The callback runs on the main thread.
+     */
+    void queryState(@NonNull String surfaceId, @NonNull Consumer<Map<String, Object>> callback) {
+        runOnMain(() -> {
+            MountedEntry entry = entries.get(surfaceId);
+            boolean attached = entry != null && entry.attachedTrack != null;
+            Map<String, Object> state = new HashMap<>();
+            state.put("attached", attached);
+            state.put("width", attached ? entry.frameWidth : 0);
+            state.put("height", attached ? entry.frameHeight : 0);
+            if (entry != null) {
+                state.put("trackType", entry.trackType);
+                state.put("participantSid", entry.participantSid != null ? entry.participantSid : "");
+            }
+            callback.accept(state);
+        });
     }
 
     private void syncEntry(@NonNull String surfaceId) {
@@ -109,12 +168,10 @@ public final class TwilioVideoViewProvider implements NativeViewProvider {
         }
 
         if (entry.attachedTrack != null) {
-            entry.attachedTrack.removeSink(entry.videoView);
+            TwilioVideoSurfaceBridge.removeSink(entry.attachedTrack, entry.videoView);
         }
-        entry.attachedTrack = nextTrack;
-        if (nextTrack != null) {
-            nextTrack.addSink(entry.videoView);
-        }
+        boolean attached = nextTrack != null && TwilioVideoSurfaceBridge.addSink(nextTrack, entry.videoView);
+        entry.attachedTrack = attached ? nextTrack : null;
     }
 
     private void cleanupEntry(@NonNull MountedEntry entry) {
@@ -123,7 +180,7 @@ public final class TwilioVideoViewProvider implements NativeViewProvider {
         VideoTrack track = entry.attachedTrack;
         entry.attachedTrack = null;
         if (track != null) {
-            runOnMain(() -> track.removeSink(entry.videoView));
+            runOnMain(() -> TwilioVideoSurfaceBridge.removeSink(track, entry.videoView));
         }
     }
 
@@ -154,13 +211,5 @@ public final class TwilioVideoViewProvider implements NativeViewProvider {
             return VideoScaleType.ASPECT_BALANCED;
         }
         return VideoScaleType.ASPECT_FILL;
-    }
-
-    private static boolean parseMirror(@Nullable String raw, @NonNull String trackType) {
-        if (raw == null || raw.trim().isEmpty()) {
-            return "local".equals(trackType);
-        }
-        String normalized = raw.trim().toLowerCase(Locale.ROOT);
-        return "true".equals(normalized) || "1".equals(normalized) || "yes".equals(normalized);
     }
 }

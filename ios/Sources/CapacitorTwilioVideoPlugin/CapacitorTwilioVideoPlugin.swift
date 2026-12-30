@@ -25,6 +25,7 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
         CAPPluginMethod(name: "logout", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "isLoggedIn", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "joinRoom", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getSurfaceViewState", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "leaveRoom", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setMicrophoneEnabled", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setCameraEnabled", returnType: CAPPluginReturnPromise),
@@ -159,6 +160,20 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
         let room = TwilioVideoSDK.connect(options: connectOptions, delegate: self)
         implementation.updateRoom(room)
         call.resolve(["success": true])
+    }
+
+    @objc func getSurfaceViewState(_ call: CAPPluginCall) {
+        guard let surfaceId = call.getString("surfaceId"), !surfaceId.isEmpty else {
+            call.reject("surfaceId is required")
+            return
+        }
+        #if canImport(CapgoNativeSurfaceCore) || canImport(CapgoCapacitorNativeSurface)
+        DispatchQueue.main.async {
+            call.resolve(TwilioVideoViewProvider.shared.state(surfaceId: surfaceId))
+        }
+        #else
+        call.resolve(["attached": false, "width": 0, "height": 0])
+        #endif
     }
 
     @objc func leaveRoom(_ call: CAPPluginCall) {

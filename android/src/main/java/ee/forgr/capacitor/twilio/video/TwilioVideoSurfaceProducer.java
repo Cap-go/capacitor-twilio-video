@@ -13,7 +13,6 @@ import app.capgo.nativesurface.core.NativeSurfaceProducer;
 import app.capgo.nativesurface.core.SurfaceInputEvent;
 import com.twilio.video.VideoTrack;
 import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -38,6 +37,10 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
     private static final String PRODUCER_TYPE = "twilio-video";
 
     private final Object stateLock = new Object();
+
+    // Serializes sink registration so a concurrent stop() or track change can never leave this producer
+    // registered on a stale track. Always taken before stateLock, and never taken from onFrame().
+    private final Object attachLock = new Object();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean renderScheduled = new AtomicBoolean(false);
     private final AtomicReference<VideoFrame> pendingFrame = new AtomicReference<>(null);
@@ -60,7 +63,10 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
     @NonNull
     private String resizeMode = "cover";
 
-    private boolean mirror = false;
+    // Null means "use the default for the current track type".
+    @Nullable
+    private Boolean mirrorOverride;
+
     private volatile int lastVideoWidth = 0;
     private volatile int lastVideoHeight = 0;
 
@@ -95,10 +101,10 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
         Map<String, String> options = config.getOptions();
         String resolvedType = TwilioVideoSurfaceBridge.normalizeTrackType(options.get("trackType"));
         String resolvedSid = TwilioVideoSurfaceBridge.normalizeParticipantSid(options.get("participantSid"));
-        String resolvedResize = normalizeResizeMode(
+        String resolvedResize = TwilioVideoSurfaceOptions.normalizeResizeMode(
             options.get("resizeMode") != null ? options.get("resizeMode") : options.get("scaleType")
         );
-        boolean resolvedMirror = parseMirror(options.get("mirror"), resolvedType);
+        Boolean resolvedMirror = TwilioVideoSurfaceOptions.parseMirrorOverride(options.get("mirror"));
 
         HandlerThread thread = new HandlerThread("TwilioVideoSurfaceEGL-" + config.getSurfaceId());
         thread.start();
@@ -108,7 +114,7 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
             this.trackType = resolvedType;
             this.participantSid = resolvedSid;
             this.resizeMode = resolvedResize;
-            this.mirror = resolvedMirror;
+            this.mirrorOverride = resolvedMirror;
             this.onFrameSubmitted = onFrameSubmitted;
             this.eglThread = thread;
             this.eglHandler = handler;
@@ -135,14 +141,11 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
         running.set(false);
         renderScheduled.set(false);
 
-        VideoTrack previousTrack;
         String observerId;
         HandlerThread thread;
         Handler handler;
 
         synchronized (stateLock) {
-            previousTrack = attachedTrack;
-            attachedTrack = null;
             observerId = bridgeObserverId;
             bridgeObserverId = null;
             onFrameSubmitted = null;
@@ -153,8 +156,16 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
         }
 
         TwilioVideoSurfaceBridge.getInstance().removeObserver(observerId);
-        if (previousTrack != null) {
-            previousTrack.removeSink(this);
+        synchronized (attachLock) {
+            // Waits for an in-flight reattachTrack(), then detaches whatever it attached.
+            VideoTrack previousTrack;
+            synchronized (stateLock) {
+                previousTrack = attachedTrack;
+                attachedTrack = null;
+            }
+            if (previousTrack != null) {
+                TwilioVideoSurfaceBridge.removeSink(previousTrack, this);
+            }
         }
 
         VideoFrame leftover = pendingFrame.getAndSet(null);
@@ -195,10 +206,10 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
                     participantSid = TwilioVideoSurfaceBridge.normalizeParticipantSid(payload.get("participantSid"));
                 }
                 if (payload.containsKey("mirror")) {
-                    mirror = parseMirror(payload.get("mirror"), trackType);
+                    mirrorOverride = TwilioVideoSurfaceOptions.parseMirrorOverride(payload.get("mirror"));
                 }
                 if (payload.containsKey("resizeMode")) {
-                    resizeMode = normalizeResizeMode(payload.get("resizeMode"));
+                    resizeMode = TwilioVideoSurfaceOptions.normalizeResizeMode(payload.get("resizeMode"));
                 }
             }
             reattachTrack();
@@ -328,7 +339,7 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
             boolean shouldMirror;
             String currentResizeMode;
             synchronized (stateLock) {
-                shouldMirror = mirror;
+                shouldMirror = TwilioVideoSurfaceOptions.resolveMirror(mirrorOverride, trackType);
                 currentResizeMode = resizeMode;
             }
 
@@ -338,7 +349,11 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
             GLES20.glClearColor(0f, 0f, 0f, 1f);
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
 
-            frameDrawer.drawFrame(i420Frame, glDrawer, drawMatrix, 0, 0, surfaceWidth, surfaceHeight);
+            // "contain" draws into a centered viewport so the cleared black background forms the bands.
+            int[] viewport = TwilioVideoSurfaceOptions.RESIZE_CONTAIN.equals(currentResizeMode)
+                ? TwilioVideoSurfaceOptions.fitCentered(frameWidth, frameHeight, surfaceWidth, surfaceHeight)
+                : new int[] { 0, 0, surfaceWidth, surfaceHeight };
+            frameDrawer.drawFrame(i420Frame, glDrawer, drawMatrix, viewport[0], viewport[1], viewport[2], viewport[3]);
             eglBase.swapBuffers();
 
             Function0<Unit> callback = onFrameSubmitted;
@@ -373,25 +388,18 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
             matrix.preScale(-1f, 1f);
         }
 
-        if (frameWidth > 0 && frameHeight > 0 && surfaceWidth > 0 && surfaceHeight > 0 && !"fill".equals(currentResizeMode)) {
+        // "contain" and "fill" show the whole frame, only "cover" (aspect fill) crops it.
+        boolean cover = TwilioVideoSurfaceOptions.RESIZE_COVER.equals(currentResizeMode);
+        if (cover && frameWidth > 0 && frameHeight > 0 && surfaceWidth > 0 && surfaceHeight > 0) {
             float frameAspect = (float) frameWidth / (float) frameHeight;
             float surfaceAspect = (float) surfaceWidth / (float) surfaceHeight;
             float scaleX = 1f;
             float scaleY = 1f;
 
-            if ("contain".equals(currentResizeMode)) {
-                if (frameAspect > surfaceAspect) {
-                    scaleY = frameAspect / surfaceAspect;
-                } else {
-                    scaleX = surfaceAspect / frameAspect;
-                }
+            if (frameAspect > surfaceAspect) {
+                scaleX = surfaceAspect / frameAspect;
             } else {
-                // Default "cover" (aspect fill)
-                if (frameAspect > surfaceAspect) {
-                    scaleX = surfaceAspect / frameAspect;
-                } else {
-                    scaleY = frameAspect / surfaceAspect;
-                }
+                scaleY = frameAspect / surfaceAspect;
             }
 
             matrix.preScale(scaleX, scaleY);
@@ -401,38 +409,33 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
     }
 
     private void reattachTrack() {
-        String targetType;
-        String targetSid;
-        VideoTrack previousTrack;
+        synchronized (attachLock) {
+            String targetType;
+            String targetSid;
+            VideoTrack previousTrack;
 
-        synchronized (stateLock) {
-            if (!running.get()) {
+            synchronized (stateLock) {
+                if (!running.get()) {
+                    return;
+                }
+                targetType = trackType;
+                targetSid = participantSid;
+                previousTrack = attachedTrack;
+            }
+
+            VideoTrack nextTrack = TwilioVideoSurfaceBridge.getInstance().resolveTrack(targetType, targetSid);
+            if (previousTrack == nextTrack) {
                 return;
             }
-            targetType = trackType;
-            targetSid = participantSid;
-            previousTrack = attachedTrack;
-        }
 
-        VideoTrack nextTrack = TwilioVideoSurfaceBridge.getInstance().resolveTrack(targetType, targetSid);
-        if (previousTrack == nextTrack) {
-            return;
-        }
-
-        if (previousTrack != null) {
-            previousTrack.removeSink(this);
-        }
-
-        synchronized (stateLock) {
-            if (!running.get()) {
-                attachedTrack = null;
-                return;
+            if (previousTrack != null) {
+                TwilioVideoSurfaceBridge.removeSink(previousTrack, this);
             }
-            attachedTrack = nextTrack;
-        }
+            boolean attached = nextTrack != null && TwilioVideoSurfaceBridge.addSink(nextTrack, this);
 
-        if (nextTrack != null) {
-            nextTrack.addSink(this);
+            synchronized (stateLock) {
+                attachedTrack = attached ? nextTrack : null;
+            }
         }
     }
 
@@ -447,28 +450,5 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
             state.put("height", lastVideoHeight);
         }
         return state;
-    }
-
-    @NonNull
-    private static String normalizeResizeMode(@Nullable String raw) {
-        if (raw == null) {
-            return "cover";
-        }
-        String normalized = raw.trim().toLowerCase(Locale.ROOT);
-        if ("contain".equals(normalized) || "aspectfit".equals(normalized) || "aspect_fit".equals(normalized) || "fit".equals(normalized)) {
-            return "contain";
-        }
-        if ("fill".equals(normalized) || "stretch".equals(normalized)) {
-            return "fill";
-        }
-        return "cover";
-    }
-
-    private static boolean parseMirror(@Nullable String raw, @NonNull String trackType) {
-        if (raw == null || raw.trim().isEmpty()) {
-            return "local".equals(trackType);
-        }
-        String normalized = raw.trim().toLowerCase(Locale.ROOT);
-        return "true".equals(normalized) || "1".equals(normalized) || "yes".equals(normalized);
     }
 }

@@ -126,4 +126,18 @@ final class TwilioVideoSurfaceBridge {
         }
         return trimmed
     }
+
+    /// Returns the explicit mirror choice, or `nil` when the track type default applies.
+    static func parseMirrorOverride(_ raw: String?) -> Bool? {
+        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalized.isEmpty else {
+            return nil
+        }
+        return normalized == "true" || normalized == "1" || normalized == "yes"
+    }
+
+    /// Local tracks are mirrored and remote tracks are not, unless the caller chose explicitly.
+    static func resolveMirror(_ override: Bool?, trackType: String) -> Bool {
+        override ?? (trackType == "local")
+    }
 }

@@ -1,5 +1,6 @@
 package ee.forgr.capacitor.twilio.video;
 
+import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.twilio.video.LocalVideoTrack;
@@ -14,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import tvi.webrtc.VideoSink;
 
 /**
  * Thread-safe shared track registry bridging active Twilio Video room tracks
@@ -22,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class TwilioVideoSurfaceBridge {
 
+    private static final String TAG = "TwilioVideoSurface";
     private static final TwilioVideoSurfaceBridge INSTANCE = new TwilioVideoSurfaceBridge();
 
     private static final class RemoteTrackEntry {
@@ -155,6 +158,31 @@ public final class TwilioVideoSurfaceBridge {
         }
         String trimmed = raw.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /**
+     * Adds a sink, tolerating a track that was released in the meantime.
+     * {@link LocalVideoTrack} throws {@link IllegalStateException} once released.
+     */
+    static boolean addSink(@NonNull VideoTrack track, @NonNull VideoSink sink) {
+        try {
+            track.addSink(sink);
+            return true;
+        } catch (IllegalStateException released) {
+            Log.w(TAG, "Skipped attaching to a released Twilio video track", released);
+            return false;
+        }
+    }
+
+    /**
+     * Removes a sink, tolerating a released track: releasing already dropped all of its sinks.
+     */
+    static void removeSink(@NonNull VideoTrack track, @NonNull VideoSink sink) {
+        try {
+            track.removeSink(sink);
+        } catch (IllegalStateException released) {
+            Log.w(TAG, "Twilio video track was already released before detaching", released);
+        }
     }
 
     private void notifyObservers() {

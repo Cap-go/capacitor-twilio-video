@@ -1,3 +1,14 @@
+// Rollup cannot map an external dynamic `import()` to a global in IIFE output, so resolve it by hand.
+const nativeSurfaceGlobal = {
+  name: 'native-surface-global',
+  renderDynamicImport({ format, targetModuleId }) {
+    if (format !== 'iife' || targetModuleId !== '@capgo/capacitor-native-surface') {
+      return null;
+    }
+    return { left: '((_id) => Promise.resolve(globalThis.capacitorNativeSurface))(', right: ')' };
+  },
+};
+
 export default {
   input: 'dist/esm/index.js',
   output: [
@@ -7,7 +18,6 @@ export default {
       name: 'capacitorCapacitorTwilioVideo',
       globals: {
         '@capacitor/core': 'capacitorExports',
-        '@capgo/capacitor-native-surface': 'capacitorNativeSurface',
       },
       sourcemap: true,
       inlineDynamicImports: true,
@@ -19,5 +29,6 @@ export default {
       inlineDynamicImports: true,
     },
   ],
+  plugins: [nativeSurfaceGlobal],
   external: ['@capacitor/core', '@capgo/capacitor-native-surface'],
 };
