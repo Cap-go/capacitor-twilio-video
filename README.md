@@ -30,6 +30,7 @@ We build, improve and fix our plugins with heavy use of AI, so issues usually ge
 
 ## Key features
 
+- **NativeSurface DOM rendering**: embed live local & remote Twilio Video participant tiles directly inside CSS grids, rounded cards, and PiP DOM elements via `@capgo/capacitor-native-surface` (`TwilioVideoSurface` Mode A GPU-to-Canvas `twilio-video` and Mode B same-layer `twilio-video-view`) with zero transparent-WebView hacks.
 - **Foldable ready**: call controls stay inside the safe area. See [Foldables, tablets and split screen](#foldables-tablets-and-split-screen).
 - **Token handling**: `login()` caches a Twilio access token, `isLoggedIn()` and `logout()`.
 - **Rooms**: `joinRoom()` presents the native call surface and `leaveRoom()` exits.
@@ -242,6 +243,50 @@ await CapacitorTwilioVideo.leaveRoom();
 await CapacitorTwilioVideo.logout();
 ```
 
+### NativeSurface participant tiles (CSS grids, cards & PiP)
+
+Pass `showOverlay: false` to `joinRoom()` and mount one or more `TwilioVideoSurface` instances powered by `@capgo/capacitor-native-surface`:
+
+- **Mode A (`mode: 'canvas'`, producer `'twilio-video'`)**: renders live local or remote participant video tracks directly into a DOM `<canvas>` (VideoToolbox / MediaCodec -> WebCodecs / WebGL2), so `border-radius`, CSS grids, transforms, scrolling containers, and HTML badges compose natively with zero transparent-WebView hacks.
+- **Mode B (`mode: 'same-layer'`, viewType `'twilio-video-view'`)**: mounts a genuine native Twilio `VideoView` (iOS) / `VideoTextureView` (Android) synchronized to a DOM placeholder.
+
+```typescript
+import { CapacitorTwilioVideo, TwilioVideoSurface } from '@capgo/capacitor-twilio-video';
+
+await CapacitorTwilioVideo.joinRoom({
+  roomName: 'daily-standup',
+  enableAudio: true,
+  enableVideo: true,
+  showOverlay: false,
+});
+
+// Mode A: GPU-to-Canvas remote participant tile inside a CSS grid
+const remoteCanvas = document.querySelector<HTMLCanvasElement>('#remote-tile')!;
+const remoteSurface = new TwilioVideoSurface(remoteCanvas, {
+  mode: 'canvas',
+  trackType: 'remote',
+  participantSid: 'PAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', // optional: omit for first subscribed remote track
+});
+await remoteSurface.start();
+
+// Mode B: Same-layer native Twilio VideoView for local PiP
+const localCard = document.querySelector<HTMLElement>('#local-pip')!;
+const localSurface = new TwilioVideoSurface(localCard, {
+  mode: 'same-layer',
+  trackType: 'local',
+  placement: 'same-layer',
+});
+await localSurface.start();
+
+// Dynamically switch participant track
+await remoteSurface.setTrack({ trackType: 'remote', participantSid: 'PAyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy' });
+
+// Clean up when leaving
+await remoteSurface.stop();
+await localSurface.stop();
+await CapacitorTwilioVideo.leaveRoom();
+```
+
 ### Event listeners
 
 ```typescript
@@ -402,14 +447,17 @@ Check whether a valid Twilio token is currently cached on the device.
 ### joinRoom(...)
 
 ```typescript
-joinRoom(options: { roomName: string; enableAudio?: boolean; enableVideo?: boolean; }) => Promise<{ success: boolean; }>
+joinRoom(options: { roomName: string; enableAudio?: boolean; enableVideo?: boolean; showOverlay?: boolean; }) => Promise<{ success: boolean; }>
 ```
 
-Join a Twilio room and present the plugin's native in-app call overlay.
+Join a Twilio room and optionally present the plugin's native in-app call overlay.
 
-| Param         | Type                                                                             |
-| ------------- | -------------------------------------------------------------------------------- |
-| **`options`** | <code>{ roomName: string; enableAudio?: boolean; enableVideo?: boolean; }</code> |
+Set `showOverlay: false` when rendering participant video tracks inside your own DOM
+layout via `TwilioVideoSurface` (`@capgo/capacitor-native-surface`).
+
+| Param         | Type                                                                                                    |
+| ------------- | ------------------------------------------------------------------------------------------------------- |
+| **`options`** | <code>{ roomName: string; enableAudio?: boolean; enableVideo?: boolean; showOverlay?: boolean; }</code> |
 
 **Returns:** <code>Promise&lt;{ success: boolean; }&gt;</code>
 

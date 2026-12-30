@@ -29,4 +29,18 @@ class CapacitorTwilioVideoTests: XCTestCase {
         let implementation = CapacitorTwilioVideo()
         XCTAssertEqual(implementation.extractIdentity(from: validToken), "test")
     }
+
+    func testSurfaceBridgeNormalizationAndIdentifiers() {
+        XCTAssertEqual(TwilioVideoSurfaceBridge.normalizeTrackType("local"), "local")
+        XCTAssertEqual(TwilioVideoSurfaceBridge.normalizeTrackType(" LOCAL "), "local")
+        XCTAssertEqual(TwilioVideoSurfaceBridge.normalizeTrackType("remote"), "remote")
+        XCTAssertEqual(TwilioVideoSurfaceBridge.normalizeTrackType(nil), "remote")
+        XCTAssertNil(TwilioVideoSurfaceBridge.normalizeParticipantSid("   "))
+        XCTAssertEqual(TwilioVideoSurfaceBridge.normalizeParticipantSid(" PA123 "), "PA123")
+
+        let producer = TwilioVideoSurfaceProducer()
+        XCTAssertEqual(producer.producerType, "twilio-video")
+        XCTAssertTrue(producer.allowsDynamicBufferSize)
+        XCTAssertEqual(TwilioVideoViewProvider.shared.viewType, "twilio-video-view")
+    }
 }

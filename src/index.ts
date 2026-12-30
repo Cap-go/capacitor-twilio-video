@@ -7,4 +7,5 @@ const CapacitorTwilioVideo = registerPlugin<CapacitorTwilioVideoPlugin>('Capacit
 });
 
 export * from './definitions';
+export * from './surface';
 export { CapacitorTwilioVideo };

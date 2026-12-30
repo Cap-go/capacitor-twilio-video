@@ -20,6 +20,7 @@ export class CapacitorTwilioVideoWeb extends WebPlugin implements CapacitorTwili
     roomName: string;
     enableAudio?: boolean;
     enableVideo?: boolean;
+    showOverlay?: boolean;
   }): Promise<{ success: boolean }> {
     void _options;
     throw this.unimplemented('Not implemented on web.');

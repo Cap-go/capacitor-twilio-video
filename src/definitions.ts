@@ -18,9 +18,17 @@ export interface CapacitorTwilioVideoPlugin {
   isLoggedIn(): Promise<{ isLoggedIn: boolean; hasValidToken: boolean; identity?: string }>;
 
   /**
-   * Join a Twilio room and present the plugin's native in-app call overlay.
+   * Join a Twilio room and optionally present the plugin's native in-app call overlay.
+   *
+   * Set `showOverlay: false` when rendering participant video tracks inside your own DOM
+   * layout via `TwilioVideoSurface` (`@capgo/capacitor-native-surface`).
    */
-  joinRoom(options: { roomName: string; enableAudio?: boolean; enableVideo?: boolean }): Promise<{ success: boolean }>;
+  joinRoom(options: {
+    roomName: string;
+    enableAudio?: boolean;
+    enableVideo?: boolean;
+    showOverlay?: boolean;
+  }): Promise<{ success: boolean }>;
 
   /**
    * Leave the current room if connected.

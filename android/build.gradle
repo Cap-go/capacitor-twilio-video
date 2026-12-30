@@ -49,6 +49,7 @@ repositories {
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
     implementation project(':capacitor-android')
+    implementation project(':capgo-capacitor-native-surface')
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "com.twilio:video-android:7.10.5"
     testImplementation "junit:junit:$junitVersion"
