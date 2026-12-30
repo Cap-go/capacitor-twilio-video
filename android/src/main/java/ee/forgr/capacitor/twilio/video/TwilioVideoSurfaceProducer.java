@@ -28,28 +28,61 @@ import tvi.webrtc.VideoSink;
 
 /**
  * Mode A GPU-to-Canvas producer ({@code twilio-video}) for {@code @capgo/capacitor-native-surface}.
- * Receives frames from Twilio's {@link VideoTrack} via {@link VideoSink} and draws them directly
+ * Receives frames from Twilio's {@link VideoTrack} via a per-attachment {@link VideoSink} and draws them directly
  * into the hardware MediaCodec input {@link Surface} using WebRTC's EGL/OpenGL ES pipeline.
  */
-public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoSink {
+public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer {
 
     private static final String TAG = "TwilioVideoSurface";
     private static final String PRODUCER_TYPE = "twilio-video";
 
+    /**
+     * One sink per attachment. Twilio frames do not name their track, so this identity is what tells
+     * a late frame of a previous track apart from a frame of the current one.
+     */
+    private final class TrackAttachment implements VideoSink {
+
+        @NonNull
+        final VideoTrack track;
+
+        TrackAttachment(@NonNull VideoTrack track) {
+            this.track = track;
+        }
+
+        @Override
+        public void onFrame(@NonNull VideoFrame frame) {
+            enqueueFrame(frame, this);
+        }
+    }
+
+    private static final class PendingFrame {
+
+        @NonNull
+        final VideoFrame frame;
+
+        @NonNull
+        final TrackAttachment source;
+
+        PendingFrame(@NonNull VideoFrame frame, @NonNull TrackAttachment source) {
+            this.frame = frame;
+            this.source = source;
+        }
+    }
+
     private final Object stateLock = new Object();
 
     // Serializes sink registration so a concurrent stop() or track change can never leave this producer
-    // registered on a stale track. Always taken before stateLock, and never taken from onFrame().
+    // registered on a stale track. Always taken before stateLock, and never taken from a frame callback.
     private final Object attachLock = new Object();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean renderScheduled = new AtomicBoolean(false);
-    private final AtomicReference<VideoFrame> pendingFrame = new AtomicReference<>(null);
+    private final AtomicReference<PendingFrame> pendingFrame = new AtomicReference<>(null);
 
     @Nullable
     private volatile Function0<Unit> onFrameSubmitted;
 
     @Nullable
-    private VideoTrack attachedTrack;
+    private TrackAttachment attachment;
 
     @Nullable
     private String bridgeObserverId;
@@ -67,8 +100,9 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
     @Nullable
     private Boolean mirrorOverride;
 
-    private volatile int lastVideoWidth = 0;
-    private volatile int lastVideoHeight = 0;
+    // Upright size of the last frame of the current attachment, 0 until one is drawn. Guarded by stateLock.
+    private int lastVideoWidth = 0;
+    private int lastVideoHeight = 0;
 
     @Nullable
     private HandlerThread eglThread;
@@ -158,19 +192,12 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
         TwilioVideoSurfaceBridge.getInstance().removeObserver(observerId);
         synchronized (attachLock) {
             // Waits for an in-flight reattachTrack(), then detaches whatever it attached.
-            VideoTrack previousTrack;
-            synchronized (stateLock) {
-                previousTrack = attachedTrack;
-                attachedTrack = null;
-            }
-            if (previousTrack != null) {
-                TwilioVideoSurfaceBridge.removeSink(previousTrack, this);
-            }
+            replaceAttachment(null);
         }
 
-        VideoFrame leftover = pendingFrame.getAndSet(null);
+        PendingFrame leftover = pendingFrame.getAndSet(null);
         if (leftover != null) {
-            leftover.release();
+            leftover.frame.release();
         }
 
         if (handler != null && thread != null) {
@@ -229,24 +256,19 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
         return null;
     }
 
-    @Override
-    public void onFrame(@NonNull VideoFrame frame) {
-        if (!running.get()) {
-            return;
-        }
-
+    private void enqueueFrame(@NonNull VideoFrame frame, @NonNull TrackAttachment source) {
         Handler handler;
+        PendingFrame dropped;
         synchronized (stateLock) {
             handler = eglHandler;
+            if (!running.get() || handler == null || attachment != source) {
+                return;
+            }
+            frame.retain();
+            dropped = pendingFrame.getAndSet(new PendingFrame(frame, source));
         }
-        if (handler == null) {
-            return;
-        }
-
-        frame.retain();
-        VideoFrame dropped = pendingFrame.getAndSet(frame);
         if (dropped != null) {
-            dropped.release();
+            dropped.frame.release();
         }
 
         if (renderScheduled.compareAndSet(false, true)) {
@@ -260,9 +282,10 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
         }
         try {
             EglBase base = EglBase.create(null, EglBase.CONFIG_RECORDABLE);
+            // Owned right away, so releaseEgl() frees it when the surface becomes invalid during setup.
+            eglBase = base;
             base.createSurface(inputSurface);
             base.makeCurrent();
-            eglBase = base;
             glDrawer = new GlRectDrawer();
             frameDrawer = new VideoFrameDrawer();
             drawMatrix = new Matrix();
@@ -306,10 +329,11 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
 
     private void drainPendingFrame() {
         renderScheduled.set(false);
-        VideoFrame frame = pendingFrame.getAndSet(null);
-        if (frame == null) {
+        PendingFrame pending = pendingFrame.getAndSet(null);
+        if (pending == null) {
             return;
         }
+        VideoFrame frame = pending.frame;
 
         VideoFrame i420Frame = null;
         try {
@@ -333,12 +357,16 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
 
             int frameWidth = i420Frame.getRotatedWidth();
             int frameHeight = i420Frame.getRotatedHeight();
-            lastVideoWidth = frameWidth;
-            lastVideoHeight = frameHeight;
 
             boolean shouldMirror;
             String currentResizeMode;
             synchronized (stateLock) {
+                if (attachment != pending.source) {
+                    // Late frame of a track that was detached or replaced.
+                    return;
+                }
+                lastVideoWidth = frameWidth;
+                lastVideoHeight = frameHeight;
                 shouldMirror = TwilioVideoSurfaceOptions.resolveMirror(mirrorOverride, trackType);
                 currentResizeMode = resizeMode;
             }
@@ -412,7 +440,7 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
         synchronized (attachLock) {
             String targetType;
             String targetSid;
-            VideoTrack previousTrack;
+            TrackAttachment previous;
 
             synchronized (stateLock) {
                 if (!running.get()) {
@@ -420,22 +448,35 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
                 }
                 targetType = trackType;
                 targetSid = participantSid;
-                previousTrack = attachedTrack;
+                previous = attachment;
             }
 
             VideoTrack nextTrack = TwilioVideoSurfaceBridge.getInstance().resolveTrack(targetType, targetSid);
-            if (previousTrack == nextTrack) {
+            if ((previous != null ? previous.track : null) == nextTrack) {
                 return;
             }
 
-            if (previousTrack != null) {
-                TwilioVideoSurfaceBridge.removeSink(previousTrack, this);
+            TrackAttachment next = nextTrack != null ? new TrackAttachment(nextTrack) : null;
+            replaceAttachment(next);
+            if (next != null && !TwilioVideoSurfaceBridge.addSink(next.track, next)) {
+                replaceAttachment(null);
             }
-            boolean attached = nextTrack != null && TwilioVideoSurfaceBridge.addSink(nextTrack, this);
+        }
+    }
 
-            synchronized (stateLock) {
-                attachedTrack = attached ? nextTrack : null;
-            }
+    /**
+     * Requires {@link #attachLock}. Frames of the previous attachment are ignored from here on.
+     */
+    private void replaceAttachment(@Nullable TrackAttachment next) {
+        TrackAttachment previous;
+        synchronized (stateLock) {
+            previous = attachment;
+            attachment = next;
+            lastVideoWidth = 0;
+            lastVideoHeight = 0;
+        }
+        if (previous != null) {
+            TwilioVideoSurfaceBridge.removeSink(previous.track, previous);
         }
     }
 
@@ -445,7 +486,7 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer, VideoS
         synchronized (stateLock) {
             state.put("trackType", trackType);
             state.put("participantSid", participantSid != null ? participantSid : "");
-            state.put("attached", attachedTrack != null);
+            state.put("attached", attachment != null);
             state.put("width", lastVideoWidth);
             state.put("height", lastVideoHeight);
         }

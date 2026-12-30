@@ -11,16 +11,51 @@ import CapgoCapacitorNativeSurface
 
 #if canImport(CapgoNativeSurfaceCore) || canImport(CapgoCapacitorNativeSurface)
 
+/// The part of Twilio's `VideoTrack` the producer needs, so attachment can be tested without a live room.
+protocol TwilioVideoRenderableTrack: AnyObject {
+    func addRenderer(_ renderer: VideoRenderer)
+    func removeRenderer(_ renderer: VideoRenderer)
+}
+
+extension VideoTrack: TwilioVideoRenderableTrack {}
+
+/// One renderer per attachment. Twilio frames do not name their track, so this identity is what tells
+/// a late frame of a previous track apart from a frame of the current one.
+private final class TwilioVideoTrackAttachment: NSObject, VideoRenderer {
+    weak var track: TwilioVideoRenderableTrack?
+    private weak var producer: TwilioVideoSurfaceProducer?
+
+    init(track: TwilioVideoRenderableTrack, producer: TwilioVideoSurfaceProducer) {
+        self.track = track
+        self.producer = producer
+    }
+
+    func renderFrame(_ frame: VideoFrame) {
+        producer?.renderFrame(frame, from: self)
+    }
+
+    func updateVideoSize(_ videoSize: CMVideoDimensions, orientation: VideoOrientation) {
+        // Size and orientation are read from every rendered frame.
+    }
+}
+
 /// Mode A GPU-to-Canvas producer (`twilio-video`) for `@capgo/capacitor-native-surface`.
-/// Implements Twilio's `VideoRenderer`, applies the frame orientation, mirror and resize options, and pushes
+/// Renders a Twilio video track, applies the frame orientation, mirror and resize options, and pushes
 /// each `CVPixelBuffer` into `NativeSurfaceSink` for hardware H.264 -> WebCodecs `<canvas>` compositing.
-public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer, VideoRenderer {
+public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer {
+    typealias TrackResolver = (_ trackType: String, _ participantSid: String?) -> TwilioVideoRenderableTrack?
+
     public let producerType = "twilio-video"
     public var allowsDynamicBufferSize: Bool { true }
 
+    /// Serializes start, stop, selector updates and the whole attachment transition, so two tracks can never
+    /// render at once. Always taken before `stateLock`, and never taken while rendering a frame.
+    private let transitionLock = NSLock()
+    /// Guards the fields below. Only held briefly, so the frame callback never waits for a transition.
     private let stateLock = NSLock()
+    private let resolveTrack: TrackResolver
     private weak var sink: NativeSurfaceSink?
-    private weak var attachedTrack: VideoTrack?
+    private var attachment: TwilioVideoTrackAttachment?
     private var bridgeObserverId: UUID?
     private var trackType = "remote"
     private var participantSid: String?
@@ -30,53 +65,50 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer, 
     private var outputWidth = 0
     private var outputHeight = 0
     private let frameProcessor = TwilioVideoFrameProcessor()
-    private var isStopped = false
+    private var isStopped = true
     private var videoWidth = 0
     private var videoHeight = 0
 
-    override public init() {
+    override public convenience init() {
+        self.init { trackType, participantSid in
+            TwilioVideoSurfaceBridge.shared.resolveTrack(trackType: trackType, participantSid: participantSid)
+        }
+    }
+
+    init(resolveTrack: @escaping TrackResolver) {
+        self.resolveTrack = resolveTrack
         super.init()
     }
 
     public func start(config: NativeSurfaceConfig, sink: NativeSurfaceSink) throws {
-        stop()
-
         let resolvedType = TwilioVideoSurfaceBridge.normalizeTrackType(config.options["trackType"])
         let resolvedSid = TwilioVideoSurfaceBridge.normalizeParticipantSid(config.options["participantSid"])
 
-        let observerId = TwilioVideoSurfaceBridge.shared.addObserver { [weak self] in
-            self?.reattachTrack()
+        performTransition {
+            stopLocked()
+
+            let observerId = TwilioVideoSurfaceBridge.shared.addObserver { [weak self] in
+                self?.performTransition {}
+            }
+
+            stateLock.lock()
+            self.sink = sink
+            self.trackType = resolvedType
+            self.participantSid = resolvedSid
+            self.mirrorOverride = TwilioVideoSurfaceBridge.parseMirrorOverride(config.options["mirror"])
+            self.resizeMode = TwilioVideoResizeMode(option: config.options["resizeMode"] ?? config.options["scaleType"])
+            self.outputWidth = config.width
+            self.outputHeight = config.height
+            self.isStopped = false
+            self.bridgeObserverId = observerId
+            stateLock.unlock()
         }
-
-        stateLock.lock()
-        self.sink = sink
-        self.trackType = resolvedType
-        self.participantSid = resolvedSid
-        self.mirrorOverride = TwilioVideoSurfaceBridge.parseMirrorOverride(config.options["mirror"])
-        self.resizeMode = TwilioVideoResizeMode(option: config.options["resizeMode"] ?? config.options["scaleType"])
-        self.outputWidth = config.width
-        self.outputHeight = config.height
-        self.isStopped = false
-        self.bridgeObserverId = observerId
-        stateLock.unlock()
-
-        reattachTrack()
     }
 
     public func stop() {
-        stateLock.lock()
-        isStopped = true
-        sink = nil
-        let previousTrack = attachedTrack
-        attachedTrack = nil
-        let observerId = bridgeObserverId
-        bridgeObserverId = nil
-        stateLock.unlock()
-
-        if let observerId {
-            TwilioVideoSurfaceBridge.shared.removeObserver(observerId)
-        }
-        previousTrack?.removeRenderer(self)
+        transitionLock.lock()
+        defer { transitionLock.unlock() }
+        stopLocked()
     }
 
     public func resize(width: Int, height: Int) {
@@ -100,16 +132,18 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer, 
         }
     }
 
-    // MARK: - VideoRenderer
+    // MARK: - Frame Rendering
 
-    public func renderFrame(_ frame: VideoFrame) {
+    fileprivate func renderFrame(_ frame: VideoFrame, from source: TwilioVideoTrackAttachment) {
         // VideoOrientation counts the clockwise quarter turns needed to display the frame upright.
         let quarterTurns = Int(frame.orientation.rawValue)
         let isRotated = quarterTurns % 2 == 1
 
         stateLock.lock()
-        let stopped = isStopped
-        let currentSink = sink
+        guard attachment === source, let currentSink = sink else {
+            stateLock.unlock()
+            return
+        }
         videoWidth = isRotated ? frame.height : frame.width
         videoHeight = isRotated ? frame.width : frame.height
         let layout = TwilioVideoFrameLayout(
@@ -121,42 +155,39 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer, 
         )
         stateLock.unlock()
 
-        guard !stopped, let currentSink,
-              let output = frameProcessor.process(frame.imageBuffer, layout: layout) else {
+        // The track may have been replaced while the frame was processed.
+        guard let output = frameProcessor.process(frame.imageBuffer, layout: layout), isCurrent(source) else {
             return
         }
 
         currentSink.pushPixelBuffer(output, presentationTimeMs: CACurrentMediaTime() * 1000.0)
     }
 
-    public func updateVideoSize(_ videoSize: CMVideoDimensions, orientation: VideoOrientation) {
-        // Size and orientation are read from every frame in `renderFrame(_:)`.
-    }
-
-    public func invalidateRenderer() {
-        // Attachment is tracked by `reattachTrack()` and `stop()`. Twilio also calls this while a stale
-        // track is being removed, which must not clear the newly attached one.
+    private func isCurrent(_ source: TwilioVideoTrackAttachment) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return attachment === source
     }
 
     // MARK: - Track Attachment
 
     private func handleSetTrackCommand(payload: [String: String]) -> [String: Any] {
-        stateLock.lock()
-        if let requestedType = payload["trackType"], !requestedType.isEmpty {
-            trackType = TwilioVideoSurfaceBridge.normalizeTrackType(requestedType)
+        performTransition {
+            stateLock.lock()
+            if let requestedType = payload["trackType"], !requestedType.isEmpty {
+                trackType = TwilioVideoSurfaceBridge.normalizeTrackType(requestedType)
+            }
+            if payload.keys.contains("participantSid") {
+                participantSid = TwilioVideoSurfaceBridge.normalizeParticipantSid(payload["participantSid"])
+            }
+            if payload.keys.contains("mirror") {
+                mirrorOverride = TwilioVideoSurfaceBridge.parseMirrorOverride(payload["mirror"])
+            }
+            if payload.keys.contains("resizeMode") {
+                resizeMode = TwilioVideoResizeMode(option: payload["resizeMode"])
+            }
+            stateLock.unlock()
         }
-        if payload.keys.contains("participantSid") {
-            participantSid = TwilioVideoSurfaceBridge.normalizeParticipantSid(payload["participantSid"])
-        }
-        if payload.keys.contains("mirror") {
-            mirrorOverride = TwilioVideoSurfaceBridge.parseMirrorOverride(payload["mirror"])
-        }
-        if payload.keys.contains("resizeMode") {
-            resizeMode = TwilioVideoResizeMode(option: payload["resizeMode"])
-        }
-        stateLock.unlock()
-
-        reattachTrack()
         return currentStatePayload()
     }
 
@@ -164,7 +195,7 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer, 
         stateLock.lock()
         let currentType = trackType
         let currentSid = participantSid ?? ""
-        let attached = attachedTrack != nil
+        let attached = attachment?.track != nil
         let width = videoWidth
         let height = videoHeight
         stateLock.unlock()
@@ -184,51 +215,73 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer, 
         return sink
     }
 
-    private func reattachTrack() {
-        stateLock.lock()
-        if isStopped {
-            stateLock.unlock()
-            return
+    /// Runs `update` and moves the renderer to the track it selects as one uninterruptible step.
+    private func performTransition(_ update: () -> Void) {
+        transitionLock.lock()
+        update()
+        let didChange = reattachTrackLocked()
+        transitionLock.unlock()
+
+        if didChange {
+            activeSink()?.requestKeyFrame()
         }
+    }
+
+    /// Requires `transitionLock`. Returns whether the attachment changed.
+    private func reattachTrackLocked() -> Bool {
+        stateLock.lock()
+        let stopped = isStopped
         let targetType = trackType
         let targetSid = participantSid
-        let previousTrack = attachedTrack
+        let previous = attachment
         stateLock.unlock()
 
-        let nextTrack = TwilioVideoSurfaceBridge.shared.resolveTrack(
-            trackType: targetType,
-            participantSid: targetSid
-        )
-
-        if previousTrack === nextTrack {
-            return
+        if stopped {
+            return false
         }
 
-        previousTrack?.removeRenderer(self)
+        let nextTrack = resolveTrack(targetType, targetSid)
+        // An attachment whose track was deallocated still has to be cleared.
+        let isUnchanged = nextTrack == nil ? previous == nil : previous?.track === nextTrack
+        if isUnchanged {
+            return false
+        }
 
+        let next = nextTrack.map { TwilioVideoTrackAttachment(track: $0, producer: self) }
+        replaceAttachmentLocked(with: next)
+        if let next {
+            nextTrack?.addRenderer(next)
+        }
+        return true
+    }
+
+    /// Requires `transitionLock`.
+    private func stopLocked() {
         stateLock.lock()
-        if isStopped {
-            attachedTrack = nil
-            stateLock.unlock()
-            return
-        }
-        attachedTrack = nextTrack
-        let currentSink = sink
+        isStopped = true
+        sink = nil
+        let observerId = bridgeObserverId
+        bridgeObserverId = nil
         stateLock.unlock()
 
-        if let nextTrack {
-            nextTrack.addRenderer(self)
-
-            // stop() or another track change may have run before addRenderer: drop the stale registration.
-            stateLock.lock()
-            let isStale = isStopped || attachedTrack !== nextTrack
-            stateLock.unlock()
-            if isStale {
-                nextTrack.removeRenderer(self)
-                return
-            }
+        if let observerId {
+            TwilioVideoSurfaceBridge.shared.removeObserver(observerId)
         }
-        currentSink?.requestKeyFrame()
+        replaceAttachmentLocked(with: nil)
+    }
+
+    /// Requires `transitionLock`. Frames of the previous attachment are ignored from here on.
+    private func replaceAttachmentLocked(with next: TwilioVideoTrackAttachment?) {
+        stateLock.lock()
+        let previous = attachment
+        attachment = next
+        videoWidth = 0
+        videoHeight = 0
+        stateLock.unlock()
+
+        if let previous {
+            previous.track?.removeRenderer(previous)
+        }
     }
 }
 
