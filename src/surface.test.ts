@@ -253,6 +253,34 @@ describe('TwilioVideoSurface on native platforms', () => {
     expect(fallback.participantSid).toBe('PA_OLD');
   });
 
+  test('direct track commands update the cached target only when they succeed', async () => {
+    const native = mockNative();
+    const surface = new TwilioVideoSurface(makeMockElement('CANVAS'), { trackType: 'local' });
+    await surface.start();
+
+    native.sendCommand.mockRejectedValueOnce(new Error('command failed'));
+    await expect(surface.sendCommand('switchTrack', { trackType: 'remote' })).rejects.toThrow('command failed');
+    expect((await surface.getState()).trackType).toBe('local');
+
+    native.sendCommand.mockResolvedValueOnce({ result: { trackType: 'remote', participantSid: '' } });
+    await surface.sendCommand('switchTrack', { trackType: 'remote' });
+    await surface.setTrack({ participantSid: 'PA_NEW' });
+    expect(native.sendCommand).toHaveBeenLastCalledWith('setTrack', { trackType: 'remote', participantSid: 'PA_NEW' });
+  });
+
+  test('a selector from the options bag is used first and stays cleared after a remount', async () => {
+    const native = mockNative();
+    const mounted: unknown[] = [];
+    native.mount.mockImplementation(async function (this: unknown) {
+      mounted.push((this as { options: { options: Record<string, string> } }).options.options.participantSid);
+      return 'same-layer';
+    });
+    const surface = new TwilioVideoSurface(makeMockElement('DIV'), { options: { participantSid: 'PA_OLD' } });
+    await surface.start();
+    await surface.setTrack({ participantSid: '' });
+    expect(mounted).toEqual(['PA_OLD', '']);
+  });
+
   test('uses worker rendering by default only for canvases it owns', async () => {
     const native = mockNative();
     const canvas = makeMockElement('CANVAS');

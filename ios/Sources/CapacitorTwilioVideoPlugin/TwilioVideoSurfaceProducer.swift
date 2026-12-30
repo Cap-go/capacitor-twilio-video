@@ -53,6 +53,9 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer {
     private let transitionLock = NSLock()
     /// Guards the fields below. Only held briefly, so the frame callback never waits for a transition.
     private let stateLock = NSLock()
+    /// Makes "still current?" and the submission one step, so an old frame cannot follow the clearing frame.
+    /// Taken before `stateLock`, and never together with `transitionLock`.
+    private let submitLock = NSLock()
     private let resolveTrack: TrackResolver
     private weak var sink: NativeSurfaceSink?
     private var attachment: TwilioVideoTrackAttachment?
@@ -156,10 +159,31 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer {
         stateLock.unlock()
 
         // The track may have been replaced while the frame was processed.
-        guard let output = frameProcessor.process(frame.imageBuffer, layout: layout), isCurrent(source) else {
+        guard let output = frameProcessor.process(frame.imageBuffer, layout: layout) else {
             return
         }
+        submitLock.lock()
+        defer { submitLock.unlock() }
+        guard isCurrent(source) else {
+            return
+        }
+        currentSink.pushPixelBuffer(output, presentationTimeMs: CACurrentMediaTime() * 1000.0)
+    }
 
+    /// The canvas keeps its last picture until a new frame arrives, so clear it when no track is left.
+    private func submitBlackIfDetached() {
+        submitLock.lock()
+        defer { submitLock.unlock() }
+
+        stateLock.lock()
+        let currentSink = attachment == nil ? sink : nil
+        let width = outputWidth
+        let height = outputHeight
+        stateLock.unlock()
+
+        guard let currentSink, let output = frameProcessor.makeBlackFrame(width: width, height: height) else {
+            return
+        }
         currentSink.pushPixelBuffer(output, presentationTimeMs: CACurrentMediaTime() * 1000.0)
     }
 
@@ -224,6 +248,7 @@ public final class TwilioVideoSurfaceProducer: NSObject, NativeSurfaceProducer {
 
         if didChange {
             activeSink()?.requestKeyFrame()
+            submitBlackIfDetached()
         }
     }
 

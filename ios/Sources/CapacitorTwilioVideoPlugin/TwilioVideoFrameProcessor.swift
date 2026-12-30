@@ -110,6 +110,17 @@ final class TwilioVideoFrameProcessor {
         return output
     }
 
+    func makeBlackFrame(width: Int, height: Int) -> CVPixelBuffer? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let output = makeOutputBuffer(width: width, height: height) else {
+            return nil
+        }
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        context.render(CIImage(color: .black).cropped(to: bounds), to: output, bounds: bounds, colorSpace: nil)
+        return output
+    }
+
     /// Core Image reads planar video-range 4:2:0 buffers (software decoded tracks) as full range, which
     /// washes the picture out. Expand them to full range: luma by 255/219 and chroma by 255/224.
     private static func makeImage(from source: CVPixelBuffer) -> CIImage {

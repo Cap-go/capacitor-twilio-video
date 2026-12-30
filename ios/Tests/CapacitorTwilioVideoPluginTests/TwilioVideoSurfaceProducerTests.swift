@@ -94,6 +94,10 @@ final class TwilioVideoSurfaceProducerTests: XCTestCase {
         let detached = producer.handleCommand("setTrack", payload: ["participantSid": "missing"])
         assertSize(detached, width: 0, height: 0)
         XCTAssertEqual(detached?["attached"] as? Bool, false)
+        // Detaching to no track clears the canvas once, and late frames cannot bring the picture back.
+        XCTAssertEqual(sink.pushedFrames, 3)
+        currentRenderer.renderFrame(try makeFrame(width: 64, height: 96))
+        XCTAssertEqual(sink.pushedFrames, 3)
         producer.stop()
     }
 

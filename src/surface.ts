@@ -207,7 +207,7 @@ export class TwilioVideoSurface {
     this.options = options;
     this.mode = options.mode ?? (isCanvasElement(element) ? 'canvas' : 'same-layer');
     this.trackType = options.trackType === 'local' ? 'local' : 'remote';
-    this.participantSid = options.participantSid?.trim() || undefined;
+    this.participantSid = options.participantSid?.trim() || options.options?.participantSid?.trim() || undefined;
     this.surfaceId = options.surfaceId ?? `twilio_${Math.random().toString(36).slice(2, 10)}`;
   }
 
@@ -351,12 +351,23 @@ export class TwilioVideoSurface {
 
   /**
    * Send a custom command directly to the active Mode A `twilio-video` producer.
+   *
+   * `setTrack` and `switchTrack` run in order with the other track changes and update the current target.
    */
   public async sendCommand(command: string, payload?: Record<string, string>): Promise<SendSurfaceCommandResult> {
-    if (!this.client) {
-      return { result: {} };
+    if (command !== 'setTrack' && command !== 'switchTrack') {
+      return this.client ? this.client.sendCommand(command, payload) : { result: {} };
     }
-    return this.client.sendCommand(command, payload);
+    return this.enqueue(async () => {
+      if (!this.client) {
+        return { result: {} };
+      }
+      const response = await this.client.sendCommand(command, payload);
+      const { trackType, participantSid } = this.parseState(response.result);
+      this.trackType = trackType;
+      this.participantSid = participantSid;
+      return response;
+    });
   }
 
   private async startCanvasMode(): Promise<void> {
@@ -443,10 +454,9 @@ export class TwilioVideoSurface {
     const nativeOptions: Record<string, string> = {
       ...this.options.options,
       trackType: this.trackType,
+      // Always set, so a cleared selector cannot come back from the options bag.
+      participantSid: this.participantSid ?? '',
     };
-    if (this.participantSid) {
-      nativeOptions.participantSid = this.participantSid;
-    }
     if (this.options.resizeMode) {
       nativeOptions.resizeMode = this.options.resizeMode;
     }

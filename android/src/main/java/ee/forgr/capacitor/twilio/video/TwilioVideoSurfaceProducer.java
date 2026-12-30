@@ -398,6 +398,32 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer {
         }
     }
 
+    /**
+     * The canvas keeps its last picture until a new frame arrives, so clear it when no track is left.
+     */
+    private void drawBlackIfDetached() {
+        synchronized (stateLock) {
+            if (attachment != null) {
+                return;
+            }
+        }
+        if (!running.get() || eglBase == null || !eglBase.hasSurface()) {
+            return;
+        }
+        try {
+            GLES20.glClearColor(0f, 0f, 0f, 1f);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            eglBase.swapBuffers();
+
+            Function0<Unit> callback = onFrameSubmitted;
+            if (callback != null) {
+                callback.invoke();
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "Error clearing the NativeSurface canvas", error);
+        }
+    }
+
     private void updateDrawMatrix(
         int frameWidth,
         int frameHeight,
@@ -460,6 +486,17 @@ public class TwilioVideoSurfaceProducer implements NativeSurfaceProducer {
             replaceAttachment(next);
             if (next != null && !TwilioVideoSurfaceBridge.addSink(next.track, next)) {
                 replaceAttachment(null);
+                next = null;
+            }
+            if (next == null) {
+                Handler handler;
+                synchronized (stateLock) {
+                    handler = eglHandler;
+                }
+                if (handler != null) {
+                    // Queued behind frames already being drawn, so the old picture cannot come back.
+                    handler.post(this::drawBlackIfDetached);
+                }
             }
         }
     }

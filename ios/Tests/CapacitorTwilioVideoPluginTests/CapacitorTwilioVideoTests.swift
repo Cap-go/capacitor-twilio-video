@@ -98,6 +98,17 @@ class CapacitorTwilioVideoTests: XCTestCase {
         XCTAssertEqual(try brightCorners(turns: 3, mirror: false, width: 64, height: 128), [false, false, true, false])
         // Square output: the corners fall into the black bands.
         XCTAssertEqual(try brightCorners(turns: 0, mirror: false, width: 128, height: 128), [false, false, false, false])
+        let square = TwilioVideoFrameLayout(quarterTurns: 0, mirror: false, resizeMode: .contain, width: 128, height: 128)
+        let letterboxed = try XCTUnwrap(processor.process(source, layout: square))
+        XCTAssertGreaterThan(bluePixel(letterboxed, column: 8, row: 40), 128)
+        XCTAssertLessThan(bluePixel(letterboxed, column: 8, row: 88), 128)
+    }
+
+    func testBlackFrameIsOpaqueBlack() throws {
+        let output = try XCTUnwrap(TwilioVideoFrameProcessor().makeBlackFrame(width: 128, height: 64))
+        XCTAssertEqual(CVPixelBufferGetWidth(output), 128)
+        XCTAssertEqual(CVPixelBufferGetHeight(output), 64)
+        XCTAssertEqual(bluePixel(output, column: 64, row: 32), 0)
     }
 
     private func makeTopLeftMarkedBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
