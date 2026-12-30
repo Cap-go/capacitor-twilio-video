@@ -260,28 +260,34 @@ export class TwilioVideoSurface {
   /**
    * Switch which local or remote participant track this surface renders.
    *
-   * Omitting `participantSid` clears the current participant selector.
+   * Omitting `participantSid` clears the current participant selector. When the change fails, the previous
+   * track type and participant selector are kept.
    */
   public setTrack(target: TwilioVideoSurfaceTrackTarget): Promise<TwilioVideoSurfaceState> {
     return this.enqueue(async () => {
+      const previousTrackType = this.trackType;
+      const previousParticipantSid = this.participantSid;
+      let trackType = previousTrackType;
       if (target.trackType !== undefined) {
-        this.trackType = target.trackType === 'local' ? 'local' : 'remote';
+        trackType = target.trackType === 'local' ? 'local' : 'remote';
       }
-      this.participantSid = target.participantSid?.trim() || undefined;
+      const participantSid = target.participantSid?.trim() || undefined;
 
-      if (!this.isRunning) {
-        return this.detachedState();
-      }
-
-      if (this.mode === 'canvas') {
-        if (!this.client || !Capacitor.isNativePlatform()) {
-          return this.detachedState();
-        }
+      if (this.isRunning && this.mode === 'canvas' && this.client && Capacitor.isNativePlatform()) {
         const response = await this.client.sendCommand('setTrack', {
-          trackType: this.trackType,
-          participantSid: this.participantSid ?? '',
+          trackType,
+          participantSid: participantSid ?? '',
         });
+        // Only reached when the native producer accepted the change.
+        this.trackType = trackType;
+        this.participantSid = participantSid;
         return this.parseState(response.result);
+      }
+
+      this.trackType = trackType;
+      this.participantSid = participantSid;
+      if (!this.isRunning || this.mode === 'canvas') {
+        return this.detachedState();
       }
 
       const previousController = this.viewController;
@@ -295,6 +301,8 @@ export class TwilioVideoSurface {
         }
         await this.startSameLayerMode();
       } catch (error) {
+        this.trackType = previousTrackType;
+        this.participantSid = previousParticipantSid;
         await this.abortAfterFailure();
         throw error;
       }

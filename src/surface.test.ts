@@ -268,6 +268,35 @@ describe('TwilioVideoSurface on native platforms', () => {
     expect(native.sendCommand).toHaveBeenLastCalledWith('setTrack', { trackType: 'remote', participantSid: 'PA_NEW' });
   });
 
+  test('a rejected setTrack keeps the previous selector in canvas mode', async () => {
+    const native = mockNative();
+    const surface = new TwilioVideoSurface(makeMockElement('CANVAS'), { trackType: 'remote', participantSid: 'PA_A' });
+    await surface.start();
+
+    native.sendCommand.mockRejectedValueOnce(new Error('command failed'));
+    await expect(surface.setTrack({ trackType: 'local' })).rejects.toThrow('command failed');
+    const kept = await surface.getState();
+    expect(kept.trackType).toBe('remote');
+    expect(kept.participantSid).toBe('PA_A');
+
+    await surface.setTrack({ participantSid: 'PA_B' });
+    expect(native.sendCommand).toHaveBeenLastCalledWith('setTrack', { trackType: 'remote', participantSid: 'PA_B' });
+    expect((await surface.getState()).participantSid).toBe('PA_B');
+  });
+
+  test('a rejected setTrack keeps the previous selector in same-layer mode', async () => {
+    const native = mockNative();
+    const surface = new TwilioVideoSurface(makeMockElement('DIV'), { trackType: 'remote', participantSid: 'PA_A' });
+    await surface.start();
+
+    native.mount.mockRejectedValueOnce(new Error('mount failed'));
+    await expect(surface.setTrack({ trackType: 'local' })).rejects.toThrow('mount failed');
+    expect(surface.isRunning).toBe(false);
+    const kept = await surface.getState();
+    expect(kept.trackType).toBe('remote');
+    expect(kept.participantSid).toBe('PA_A');
+  });
+
   test('a selector from the options bag is used first and stays cleared after a remount', async () => {
     const native = mockNative();
     const mounted: unknown[] = [];
