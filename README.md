@@ -268,6 +268,15 @@ export default config;
 bunx cap sync
 ```
 
+With CocoaPods, the sync hook cannot edit your Podfile, so also add these lines to your app target in `ios/App/Podfile`, then run `bunx cap sync ios` again (Swift Package Manager and Android need nothing more):
+
+```ruby
+pod 'CapgoCapacitorNativeSurface', :path => '../../node_modules/@capgo/capacitor-native-surface'
+pod 'CapgoCapacitorTwilioVideo/NativeSurface', :path => '../../node_modules/@capgo/capacitor-twilio-video'
+```
+
+Upgrading from a setup that installed `@capgo/capacitor-native-surface` in your app: set `nativeSurface: true` before you sync (Swift Package Manager builds leave Native Surface out without it), and remove `@capgo/capacitor-native-surface` from your app's `package.json` or update it to 9.1.0 or later.
+
 Then pass `showOverlay: false` to `joinRoom()` and mount one or more `TwilioVideoSurface` instances powered by Native Surface:
 
 - **Mode A (`mode: 'canvas'`, producer `'twilio-video'`)**: renders live local or remote participant video tracks directly into a DOM `<canvas>` (VideoToolbox / MediaCodec -> WebCodecs / WebGL2), so `border-radius`, CSS grids, transforms, scrolling containers, and HTML badges compose natively with zero transparent-WebView hacks.
