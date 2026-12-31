@@ -17,6 +17,12 @@ if (typeof (globalThis as Record<string, unknown>).window === 'undefined') {
   };
 }
 
+// Native Surface 9.1+ runs its web preview loop on requestAnimationFrame; stub it so the loop never schedules.
+if (typeof (globalThis as Record<string, unknown>).requestAnimationFrame === 'undefined') {
+  (globalThis as Record<string, unknown>).requestAnimationFrame = () => 0;
+  (globalThis as Record<string, unknown>).cancelAnimationFrame = () => undefined;
+}
+
 const getSurfaceViewState = mock(
   async (): Promise<Record<string, unknown>> => ({ attached: false, trackType: 'remote', width: 0, height: 0 }),
 );
@@ -43,7 +49,8 @@ function makeMockElement(tagName: string): HTMLElement {
     }),
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
-    getContext: () => null,
+    // Native Surface 9.1+ draws a Canvas2D preview on web, so canvas mocks need a no-op 2D context.
+    getContext: () => new Proxy({}, { get: () => () => undefined }),
     appendChild: (child: HTMLElement) => child,
     remove: () => undefined,
   } as unknown as HTMLElement;
