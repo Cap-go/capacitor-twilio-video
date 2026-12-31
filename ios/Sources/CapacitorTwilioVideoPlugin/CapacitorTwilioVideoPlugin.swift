@@ -59,7 +59,11 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
         #endif
         #if canImport(CapacitorNativeSurfacePlugin) || canImport(CapgoCapacitorNativeSurface)
         // Apps turn this on with plugins.CapacitorTwilioVideo.nativeSurface; they never register NativeSurface themselves.
-        CapacitorNativeSurfacePlugin.ensureRegistered(on: bridge)
+        // Same as CapacitorNativeSurfacePlugin.ensureRegistered(on:) (Native Surface 9.1.0+), written out so it
+        // also compiles when an app still links an older 9.0.x Native Surface.
+        if let bridge, bridge.plugin(withName: "NativeSurface") == nil {
+            bridge.registerPluginInstance(CapacitorNativeSurfacePlugin())
+        }
         #endif
         if let token = UserDefaults.standard.string(forKey: cachedAccessTokenKey), implementation.isTokenValid(token) {
             implementation.setAccessToken(token)
