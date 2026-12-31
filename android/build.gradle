@@ -17,6 +17,8 @@ buildscript {
 
 apply plugin: 'com.android.library'
 
+def nativeSurface = findProject(':capgo-capacitor-native-surface')
+
 android {
     namespace = "ee.forgr.capacitor.twilio.video"
     compileSdk = rootProject.hasProperty('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 37
@@ -29,6 +31,16 @@ android {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    sourceSets {
+        main {
+            java.srcDir nativeSurface ? 'src/surface/java' : 'src/withoutSurface/java'
+        }
+        test {
+            if (!nativeSurface) {
+                java.exclude '**/TwilioVideoSurfaceProducerTest.java'
+            }
         }
     }
     lintOptions {
@@ -49,7 +61,7 @@ repositories {
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
     implementation project(':capacitor-android')
-    implementation project(':capgo-capacitor-native-surface')
+    if (nativeSurface) implementation nativeSurface
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "com.twilio:video-android:7.10.5"
     testImplementation "junit:junit:$junitVersion"

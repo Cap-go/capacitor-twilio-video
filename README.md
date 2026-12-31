@@ -59,28 +59,13 @@ The most complete doc is available here: https://capgo.app/docs/plugins/twilio-v
 v9 of `@capgo/capacitor-twilio-video` targets Capacitor 9. Update Capacitor and this plugin together, then sync the native projects:
 
 ```bash
-npm install @capacitor/core@^9.0.0 @capacitor/cli@^9.0.0 @capacitor/ios@^9.0.0 @capacitor/android@^9.0.0 @capgo/capacitor-twilio-video@^9.0.0 @capgo/capacitor-native-surface@^9.0.0
+npm install @capacitor/core@^9.0.0 @capacitor/cli@^9.0.0 @capacitor/ios@^9.0.0 @capacitor/android@^9.0.0 @capgo/capacitor-twilio-video@^9.0.0
 npx cap sync
 ```
 
 Capacitor 9 needs Node.js 24+, iOS 16+ (Xcode 27) and Android minSdk 26 / compileSdk 37. Follow the official [Capacitor 9 update guide](https://capacitorjs.com/docs/updating/9-0) for the app side changes.
 
 No plugin API was removed: the JavaScript API of v9 is the same as v8.
-
-### Upgrading from 9.1.2 or earlier: add NativeSurface to your app
-
-Newer versions need `@capgo/capacitor-native-surface` listed **directly in your app's `package.json`**, even if you never use `TwilioVideoSurface`. The Capacitor CLI only discovers plugins from your app's own dependencies, not from a plugin's dependencies. Without it, the Android build fails because Gradle cannot find the project `:capgo-capacitor-native-surface`.
-
-```bash
-bun add @capgo/capacitor-native-surface
-bunx cap sync
-```
-
-If your `capacitor.config` uses an `includePlugins` allowlist, add `@capgo/capacitor-native-surface` to it next to `@capgo/capacitor-twilio-video`:
-
-```typescript
-includePlugins: ['@capgo/capacitor-twilio-video', '@capgo/capacitor-native-surface'],
-```
 
 ## Foldables, tablets and split screen
 
@@ -100,24 +85,24 @@ npx skills add https://github.com/cap-go/capacitor-skills --skill capacitor-plug
 Then use the following prompt:
 
 ```text
-Use the `capacitor-plugins` skill from `cap-go/capacitor-skills` to install the `@capgo/capacitor-twilio-video` and `@capgo/capacitor-native-surface` plugins in my project.
+Use the `capacitor-plugins` skill from `cap-go/capacitor-skills` to install the `@capgo/capacitor-twilio-video` plugin in my project.
 ```
 
 If you prefer Manual Setup, install the plugin by running the following commands and follow the platform-specific instructions below:
 
 ```bash
-bun add @capgo/capacitor-twilio-video @capgo/capacitor-native-surface
+bun add @capgo/capacitor-twilio-video
 bunx cap sync
 ```
 
-`@capgo/capacitor-native-surface` must be a direct dependency of your app. See [Upgrading from 9.1.2 or earlier](#upgrading-from-912-or-earlier-add-nativesurface-to-your-app).
+Nothing else to install. To render participant tiles in your own DOM layout (`TwilioVideoSurface`), turn on [Native Surface](#nativesurface-participant-tiles-css-grids-cards--pip) in your Capacitor config.
 
 ## iOS Setup
 
 ### 1. Install the plugin
 
 ```bash
-bun add @capgo/capacitor-twilio-video @capgo/capacitor-native-surface
+bun add @capgo/capacitor-twilio-video
 bunx cap sync ios
 ```
 
@@ -145,7 +130,7 @@ The plugin configures `AVAudioSession` for `videoChat` when you join a room and 
 ### 1. Install the plugin
 
 ```bash
-bun add @capgo/capacitor-twilio-video @capgo/capacitor-native-surface
+bun add @capgo/capacitor-twilio-video
 bunx cap sync android
 ```
 
@@ -262,7 +247,28 @@ await CapacitorTwilioVideo.logout();
 
 ### NativeSurface participant tiles (CSS grids, cards & PiP)
 
-Pass `showOverlay: false` to `joinRoom()` and mount one or more `TwilioVideoSurface` instances powered by `@capgo/capacitor-native-surface`:
+Turn it on in your Capacitor config, then sync. Nothing else to install or edit: the sync hook adds the native code on iOS and Android. Apps that only use the native call overlay leave it off and ship no extra code.
+
+```ts
+import type { CapacitorConfig } from '@capacitor/cli';
+import type { CapacitorTwilioVideoConfig } from '@capgo/capacitor-twilio-video';
+
+const config: CapacitorConfig = {
+  plugins: {
+    CapacitorTwilioVideo: {
+      nativeSurface: true,
+    } satisfies CapacitorTwilioVideoConfig,
+  },
+};
+
+export default config;
+```
+
+```sh
+bunx cap sync
+```
+
+Then pass `showOverlay: false` to `joinRoom()` and mount one or more `TwilioVideoSurface` instances powered by Native Surface:
 
 - **Mode A (`mode: 'canvas'`, producer `'twilio-video'`)**: renders live local or remote participant video tracks directly into a DOM `<canvas>` (VideoToolbox / MediaCodec -> WebCodecs / WebGL2), so `border-radius`, CSS grids, transforms, scrolling containers, and HTML badges compose natively with zero transparent-WebView hacks.
 - **Mode B (`mode: 'same-layer'`, viewType `'twilio-video-view'`)**: mounts a genuine native Twilio `VideoView` (iOS) / `VideoTextureView` (Android) synchronized to a DOM placeholder.
@@ -472,7 +478,7 @@ Join a Twilio room and optionally present the plugin's native in-app call overla
 
 `showOverlay` defaults to `true` on Android and iOS: omitting it still presents the native overlay.
 Set `showOverlay: false` when rendering participant video tracks inside your own DOM
-layout via `TwilioVideoSurface` (`@capgo/capacitor-native-surface`).
+layout via `TwilioVideoSurface` (requires `plugins.CapacitorTwilioVideo.nativeSurface: true`).
 
 | Param         | Type                                                                                                    |
 | ------------- | ------------------------------------------------------------------------------------------------------- |
