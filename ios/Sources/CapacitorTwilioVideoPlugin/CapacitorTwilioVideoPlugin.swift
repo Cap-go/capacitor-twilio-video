@@ -3,6 +3,11 @@ import Capacitor
 import TwilioVideo
 import AVFoundation
 import UIKit
+#if canImport(CapgoNativeSurfaceCore)
+import CapgoNativeSurfaceCore
+#elseif canImport(CapgoCapacitorNativeSurface)
+import CapgoCapacitorNativeSurface
+#endif
 
 /**
  * Please read the Capacitor iOS Plugin Development Guide
@@ -20,6 +25,7 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
         CAPPluginMethod(name: "logout", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "isLoggedIn", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "joinRoom", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getSurfaceViewState", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "leaveRoom", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setMicrophoneEnabled", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setCameraEnabled", returnType: CAPPluginReturnPromise),
@@ -33,6 +39,7 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
 
     let implementation = CapacitorTwilioVideo()
     var callOverlayView: TwilioCallOverlayView?
+    var showNativeOverlay = true
     var renderedLocalTrack: LocalVideoTrack?
     var renderedRemoteTrack: RemoteVideoTrack?
     var webViewOriginalIsOpaque: Bool?
@@ -41,6 +48,12 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
 
     override public func load() {
         super.load()
+        #if canImport(CapgoNativeSurfaceCore) || canImport(CapgoCapacitorNativeSurface)
+        NativeSurfaceRegistry.shared.registerProducer(type: "twilio-video") {
+            TwilioVideoSurfaceProducer()
+        }
+        NativeSurfaceRegistry.shared.registerViewProvider(TwilioVideoViewProvider.shared)
+        #endif
         if let token = UserDefaults.standard.string(forKey: cachedAccessTokenKey), implementation.isTokenValid(token) {
             implementation.setAccessToken(token)
         } else {
@@ -66,6 +79,7 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
 
     @objc func logout(_ call: CAPPluginCall) {
         teardownCallUI()
+        TwilioVideoSurfaceBridge.shared.clearAllTracks()
         implementation.clearSession()
         UserDefaults.standard.removeObject(forKey: cachedAccessTokenKey)
         call.resolve(["success": true])
@@ -106,6 +120,7 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
 
         let enableAudio = call.getBool("enableAudio") ?? true
         let enableVideo = call.getBool("enableVideo") ?? false
+        let showOverlay = call.getBool("showOverlay") ?? true
 
         if enableAudio, !isMicrophonePermissionGranted() {
             call.reject("Microphone permission is required to enable audio.")
@@ -123,11 +138,15 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
             return
         }
 
+        showNativeOverlay = showOverlay
         implementation.ensureLocalTracks(enableAudio: enableAudio, enableVideo: enableVideo)
         implementation.setState("connecting")
-        installCallOverlayIfNeeded()
+        if showNativeOverlay {
+            installCallOverlayIfNeeded()
+        }
         updateCallOverlayState()
         attachLocalRendererIfAvailable()
+        syncLocalTrackToSurfaceBridge()
 
         let connectOptions = ConnectOptions(token: accessToken) { builder in
             builder.roomName = roomName
@@ -141,6 +160,20 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
         let room = TwilioVideoSDK.connect(options: connectOptions, delegate: self)
         implementation.updateRoom(room)
         call.resolve(["success": true])
+    }
+
+    @objc func getSurfaceViewState(_ call: CAPPluginCall) {
+        guard let surfaceId = call.getString("surfaceId"), !surfaceId.isEmpty else {
+            call.reject("surfaceId is required")
+            return
+        }
+        #if canImport(CapgoNativeSurfaceCore) || canImport(CapgoCapacitorNativeSurface)
+        DispatchQueue.main.async {
+            call.resolve(TwilioVideoViewProvider.shared.state(surfaceId: surfaceId))
+        }
+        #else
+        call.resolve(["attached": false, "width": 0, "height": 0])
+        #endif
     }
 
     @objc func leaveRoom(_ call: CAPPluginCall) {
@@ -192,6 +225,7 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
             }
         }
         attachLocalRendererIfAvailable()
+        syncLocalTrackToSurfaceBridge()
         updateCallOverlayState()
         call.resolve([
             "success": true,
@@ -252,9 +286,13 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
         for participant in room.remoteParticipants {
             participant.delegate = self
         }
-        installCallOverlayIfNeeded()
+        if showNativeOverlay {
+            installCallOverlayIfNeeded()
+        }
         attachLocalRendererIfAvailable()
         attachRemoteRendererIfAvailable()
+        syncLocalTrackToSurfaceBridge()
+        TwilioVideoSurfaceBridge.shared.syncRemoteTracks(from: room)
         updateCallOverlayState()
         notifyListeners("roomConnected", data: [
             "roomName": room.name,
@@ -268,6 +306,7 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
         implementation.updateRoom(nil)
         implementation.setState("disconnected")
         implementation.endRoomMediaCapture()
+        TwilioVideoSurfaceBridge.shared.clearAllTracks()
         teardownCallUI()
         var payload: [String: Any] = ["roomName": roomName]
         if let error = error {
@@ -281,6 +320,7 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
         implementation.updateRoom(nil)
         implementation.setState("disconnected")
         implementation.endRoomMediaCapture()
+        TwilioVideoSurfaceBridge.shared.clearAllTracks()
         teardownCallUI()
         notifyListeners("roomDisconnected", data: [
             "roomName": room.name,
@@ -303,6 +343,7 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
             participant.delegate = self
         }
         attachRemoteRendererIfAvailable()
+        TwilioVideoSurfaceBridge.shared.syncRemoteTracks(from: room)
         updateCallOverlayState()
         notifyListeners("roomReconnected", data: ["roomName": room.name])
     }
@@ -310,6 +351,7 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
     public func participantDidConnect(room: Room, participant: RemoteParticipant) {
         participant.delegate = self
         attachRemoteRendererIfAvailable()
+        TwilioVideoSurfaceBridge.shared.syncRemoteTracks(from: room)
         updateCallOverlayState()
         notifyListeners("participantConnected", data: [
             "roomName": room.name,
@@ -325,6 +367,7 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
         } else {
             attachRemoteRendererIfAvailable()
         }
+        TwilioVideoSurfaceBridge.shared.syncRemoteTracks(from: room)
         updateCallOverlayState()
         notifyListeners("participantDisconnected", data: [
             "roomName": room.name,
@@ -335,13 +378,16 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
 
     public func didSubscribeToVideoTrack(videoTrack: RemoteVideoTrack, publication: RemoteVideoTrackPublication, participant: RemoteParticipant) {
         attachRemoteRendererIfAvailable()
+        TwilioVideoSurfaceBridge.shared.syncRemoteTracks(from: implementation.currentRoom)
     }
 
     public func didUnsubscribeFromVideoTrack(videoTrack: RemoteVideoTrack, publication: RemoteVideoTrackPublication, participant: RemoteParticipant) {
         attachRemoteRendererIfAvailable()
+        TwilioVideoSurfaceBridge.shared.syncRemoteTracks(from: implementation.currentRoom)
     }
 
     public func didFailToSubscribeToVideoTrack(publication: RemoteVideoTrackPublication, error: Error, participant: RemoteParticipant) {
         attachRemoteRendererIfAvailable()
+        TwilioVideoSurfaceBridge.shared.syncRemoteTracks(from: implementation.currentRoom)
     }
 }

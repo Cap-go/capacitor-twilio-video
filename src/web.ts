@@ -20,9 +20,19 @@ export class CapacitorTwilioVideoWeb extends WebPlugin implements CapacitorTwili
     roomName: string;
     enableAudio?: boolean;
     enableVideo?: boolean;
+    showOverlay?: boolean;
   }): Promise<{ success: boolean }> {
     void _options;
     throw this.unimplemented('Not implemented on web.');
+  }
+
+  async getSurfaceViewState(_options: { surfaceId: string }): Promise<{
+    attached: boolean;
+    width: number;
+    height: number;
+  }> {
+    void _options;
+    return { attached: false, width: 0, height: 0 };
   }
 
   async leaveRoom(): Promise<{ success: boolean }> {

@@ -45,7 +45,17 @@ extension CapacitorTwilioVideoPlugin {
         implementation.updateRoom(nil)
         implementation.setState("disconnected")
         implementation.endRoomMediaCapture()
+        TwilioVideoSurfaceBridge.shared.clearAllTracks()
         teardownCallUI()
+    }
+
+    func syncLocalTrackToSurfaceBridge() {
+        let localTrack = implementation.localVideoTrack
+        if let localTrack, localTrack.isEnabled {
+            TwilioVideoSurfaceBridge.shared.updateLocalTrack(localTrack)
+        } else {
+            TwilioVideoSurfaceBridge.shared.updateLocalTrack(nil)
+        }
     }
 
     func onMain(_ work: () -> Void) {
@@ -172,6 +182,7 @@ extension CapacitorTwilioVideoPlugin {
         }
 
         attachLocalRendererIfAvailable()
+        syncLocalTrackToSurfaceBridge()
         updateCallOverlayState()
     }
 

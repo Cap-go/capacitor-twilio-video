@@ -6,7 +6,9 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
+import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -18,6 +20,9 @@ import android.widget.TextView;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import app.capgo.nativesurface.core.NativeSurfaceManager;
+import app.capgo.nativesurface.core.NativeSurfaceProducerFactory;
+import app.capgo.nativesurface.core.NativeSurfaceRegistry;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -44,6 +49,9 @@ import com.twilio.video.VideoTextureView;
 import com.twilio.video.VideoView;
 import java.util.Collections;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 @CapacitorPlugin(
     name = "CapacitorTwilioVideo",
@@ -62,6 +70,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
     private final CapacitorTwilioVideo implementation = new CapacitorTwilioVideo();
 
     private FrameLayout callOverlayView;
+    private boolean showNativeOverlay = true;
     private VideoView remoteVideoView;
     private VideoTextureView localVideoView;
     private TextView remotePlaceholderLabel;
@@ -83,9 +92,13 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
             for (RemoteParticipant participant : room.getRemoteParticipants()) {
                 participant.setListener(remoteParticipantListener);
             }
-            installCallOverlayIfNeeded();
+            if (showNativeOverlay) {
+                installCallOverlayIfNeeded();
+            }
             attachLocalRendererIfAvailable();
             attachRemoteRendererIfAvailable();
+            syncLocalTrackToSurfaceBridge();
+            TwilioVideoSurfaceBridge.getInstance().syncRemoteTracks(room);
             updateCallOverlayState();
             JSObject payload = new JSObject();
             payload.put("roomName", room.getName());
@@ -99,6 +112,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
             implementation.updateRoom(null);
             implementation.setState("disconnected");
             implementation.endRoomMediaCapture();
+            TwilioVideoSurfaceBridge.getInstance().clearAllTracks();
             teardownCallUI();
             JSObject payload = new JSObject();
             if (roomName != null) {
@@ -129,6 +143,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
                 participant.setListener(remoteParticipantListener);
             }
             attachRemoteRendererIfAvailable();
+            TwilioVideoSurfaceBridge.getInstance().syncRemoteTracks(room);
             updateCallOverlayState();
             JSObject payload = new JSObject();
             payload.put("roomName", room.getName());
@@ -141,6 +156,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
             implementation.updateRoom(null);
             implementation.setState("disconnected");
             implementation.endRoomMediaCapture();
+            TwilioVideoSurfaceBridge.getInstance().clearAllTracks();
             teardownCallUI();
             JSObject payload = new JSObject();
             if (roomName != null) {
@@ -156,6 +172,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
         public void onParticipantConnected(Room room, RemoteParticipant remoteParticipant) {
             remoteParticipant.setListener(remoteParticipantListener);
             attachRemoteRendererIfAvailable();
+            TwilioVideoSurfaceBridge.getInstance().syncRemoteTracks(room);
             updateCallOverlayState();
             JSObject payload = new JSObject();
             payload.put("roomName", room.getName());
@@ -167,6 +184,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
         @Override
         public void onParticipantDisconnected(Room room, RemoteParticipant remoteParticipant) {
             attachRemoteRendererIfAvailable();
+            TwilioVideoSurfaceBridge.getInstance().syncRemoteTracks(room);
             updateCallOverlayState();
             JSObject payload = new JSObject();
             payload.put("roomName", room.getName());
@@ -250,6 +268,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
             RemoteVideoTrack remoteVideoTrack
         ) {
             attachRemoteRendererIfAvailable();
+            TwilioVideoSurfaceBridge.getInstance().syncRemoteTracks(implementation.getCurrentRoom());
         }
 
         @Override
@@ -259,6 +278,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
             RemoteVideoTrack remoteVideoTrack
         ) {
             attachRemoteRendererIfAvailable();
+            TwilioVideoSurfaceBridge.getInstance().syncRemoteTracks(implementation.getCurrentRoom());
         }
 
         @Override
@@ -268,6 +288,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
             TwilioException twilioException
         ) {
             attachRemoteRendererIfAvailable();
+            TwilioVideoSurfaceBridge.getInstance().syncRemoteTracks(implementation.getCurrentRoom());
         }
 
         @Override
@@ -279,17 +300,26 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
         @Override
         public void onVideoTrackEnabled(RemoteParticipant remoteParticipant, RemoteVideoTrackPublication remoteVideoTrackPublication) {
             attachRemoteRendererIfAvailable();
+            TwilioVideoSurfaceBridge.getInstance().syncRemoteTracks(implementation.getCurrentRoom());
         }
 
         @Override
         public void onVideoTrackDisabled(RemoteParticipant remoteParticipant, RemoteVideoTrackPublication remoteVideoTrackPublication) {
             attachRemoteRendererIfAvailable();
+            TwilioVideoSurfaceBridge.getInstance().syncRemoteTracks(implementation.getCurrentRoom());
         }
     };
 
     @Override
     public void load() {
         super.load();
+        Context appContext = getContext() != null ? getContext().getApplicationContext() : null;
+        if (appContext != null) {
+            NativeSurfaceManager.setApplicationContext(appContext);
+        }
+        NativeSurfaceRegistry.registerProducer("twilio-video", (NativeSurfaceProducerFactory) TwilioVideoSurfaceProducer::new);
+        NativeSurfaceRegistry.registerViewProvider(TwilioVideoViewProvider.getInstance());
+
         SharedPreferences preferences = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String cachedToken = preferences.getString(ACCESS_TOKEN_KEY, null);
         if (cachedToken != null && implementation.isTokenValid(cachedToken)) {
@@ -323,6 +353,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
     @PluginMethod
     public void logout(PluginCall call) {
         disconnectCurrentRoom();
+        awaitPendingMainThreadWork();
         implementation.clearSession();
         SharedPreferences preferences = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         preferences.edit().remove(ACCESS_TOKEN_KEY).apply();
@@ -374,6 +405,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
 
         boolean enableAudio = call.getBoolean("enableAudio", true);
         boolean enableVideo = call.getBoolean("enableVideo", false);
+        boolean showOverlay = call.getBoolean("showOverlay", true);
 
         if (enableAudio && !hasMicrophonePermission()) {
             call.reject("Microphone permission is required to enable audio.");
@@ -390,15 +422,19 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
             return;
         }
 
+        showNativeOverlay = showOverlay;
         implementation.ensureLocalTracks(context, enableAudio, enableVideo);
         if (enableVideo && implementation.getLocalVideoTrack() == null) {
             call.reject("Unable to initialize camera video track.");
             return;
         }
         implementation.setState("connecting");
-        installCallOverlayIfNeeded();
+        if (showNativeOverlay) {
+            installCallOverlayIfNeeded();
+        }
         updateCallOverlayState();
         attachLocalRendererIfAvailable();
+        syncLocalTrackToSurfaceBridge();
 
         ConnectOptions.Builder builder = new ConnectOptions.Builder(accessToken).roomName(roomName);
         if (enableAudio && implementation.getLocalAudioTrack() != null) {
@@ -414,6 +450,22 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
         JSObject result = new JSObject();
         result.put("success", true);
         call.resolve(result);
+    }
+
+    @PluginMethod
+    public void getSurfaceViewState(PluginCall call) {
+        String surfaceId = call.getString("surfaceId");
+        if (surfaceId == null || surfaceId.isEmpty()) {
+            call.reject("surfaceId is required");
+            return;
+        }
+        TwilioVideoViewProvider.getInstance().queryState(surfaceId, (state) -> {
+            JSObject result = new JSObject();
+            for (Map.Entry<String, Object> entry : state.entrySet()) {
+                result.put(entry.getKey(), entry.getValue());
+            }
+            call.resolve(result);
+        });
     }
 
     @PluginMethod
@@ -619,7 +671,17 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
             }
         }
         attachLocalRendererIfAvailable();
+        syncLocalTrackToSurfaceBridge();
         updateCallOverlayState();
+    }
+
+    private void syncLocalTrackToSurfaceBridge() {
+        LocalVideoTrack localTrack = implementation.getLocalVideoTrack();
+        if (localTrack != null && localTrack.isEnabled()) {
+            TwilioVideoSurfaceBridge.getInstance().updateLocalTrack(localTrack);
+        } else {
+            TwilioVideoSurfaceBridge.getInstance().updateLocalTrack(null);
+        }
     }
 
     private void disconnectCurrentRoom() {
@@ -633,7 +695,28 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
         implementation.updateRoom(null);
         implementation.setState("disconnected");
         implementation.endRoomMediaCapture();
+        TwilioVideoSurfaceBridge.getInstance().clearAllTracks();
         teardownCallUI();
+    }
+
+    /**
+     * Local surfaces and the call overlay detach from the local track on the main thread. Wait for that
+     * queued work before releasing the track, because a released track rejects sink changes. The wait is
+     * bounded: late detachments are still handled by {@link TwilioVideoSurfaceBridge#removeSink}.
+     */
+    private void awaitPendingMainThreadWork() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return;
+        }
+        CountDownLatch drained = new CountDownLatch(1);
+        new Handler(Looper.getMainLooper()).post(drained::countDown);
+        try {
+            if (!drained.await(2, TimeUnit.SECONDS)) {
+                Log.w("TwilioVideoSurface", "Timed out waiting for video views to detach before logout");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void runOnMain(Runnable action) {
@@ -910,7 +993,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
 
             if (renderedLocalVideoTrack != localTrack) {
                 if (renderedLocalVideoTrack != null) {
-                    renderedLocalVideoTrack.removeSink(localVideoView);
+                    TwilioVideoSurfaceBridge.removeSink(renderedLocalVideoTrack, localVideoView);
                 }
                 localTrack.addSink(localVideoView);
                 renderedLocalVideoTrack = localTrack;
@@ -976,7 +1059,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
     private void detachLocalRenderer() {
         runOnMain(() -> {
             if (localVideoView != null && renderedLocalVideoTrack != null) {
-                renderedLocalVideoTrack.removeSink(localVideoView);
+                TwilioVideoSurfaceBridge.removeSink(renderedLocalVideoTrack, localVideoView);
             }
             renderedLocalVideoTrack = null;
         });

@@ -18,9 +18,32 @@ export interface CapacitorTwilioVideoPlugin {
   isLoggedIn(): Promise<{ isLoggedIn: boolean; hasValidToken: boolean; identity?: string }>;
 
   /**
-   * Join a Twilio room and present the plugin's native in-app call overlay.
+   * Join a Twilio room and optionally present the plugin's native in-app call overlay.
+   *
+   * `showOverlay` defaults to `true` on Android and iOS: omitting it still presents the native overlay.
+   * Set `showOverlay: false` when rendering participant video tracks inside your own DOM
+   * layout via `TwilioVideoSurface` (`@capgo/capacitor-native-surface`).
    */
-  joinRoom(options: { roomName: string; enableAudio?: boolean; enableVideo?: boolean }): Promise<{ success: boolean }>;
+  joinRoom(options: {
+    roomName: string;
+    enableAudio?: boolean;
+    enableVideo?: boolean;
+    showOverlay?: boolean;
+  }): Promise<{ success: boolean }>;
+
+  /**
+   * Get the track attachment state of a mounted `'same-layer'` `TwilioVideoSurface` native view.
+   *
+   * `TwilioVideoSurface.getState()` calls this for you. `attached` is `false` while the view is waiting
+   * for its track, or when no view is mounted for `surfaceId`. `width` and `height` are `0` when unknown.
+   */
+  getSurfaceViewState(options: { surfaceId: string }): Promise<{
+    attached: boolean;
+    trackType?: 'local' | 'remote';
+    participantSid?: string;
+    width: number;
+    height: number;
+  }>;
 
   /**
    * Leave the current room if connected.
