@@ -20,9 +20,6 @@ import android.widget.TextView;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
-import app.capgo.nativesurface.core.NativeSurfaceManager;
-import app.capgo.nativesurface.core.NativeSurfaceProducerFactory;
-import app.capgo.nativesurface.core.NativeSurfaceRegistry;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -313,12 +310,7 @@ public class CapacitorTwilioVideoPlugin extends Plugin {
     @Override
     public void load() {
         super.load();
-        Context appContext = getContext() != null ? getContext().getApplicationContext() : null;
-        if (appContext != null) {
-            NativeSurfaceManager.setApplicationContext(appContext);
-        }
-        NativeSurfaceRegistry.registerProducer("twilio-video", (NativeSurfaceProducerFactory) TwilioVideoSurfaceProducer::new);
-        NativeSurfaceRegistry.registerViewProvider(TwilioVideoViewProvider.getInstance());
+        TwilioVideoSurfaceRegistration.register(getContext(), getBridge());
 
         SharedPreferences preferences = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String cachedToken = preferences.getString(ACCESS_TOKEN_KEY, null);

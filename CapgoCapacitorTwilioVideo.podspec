@@ -10,11 +10,20 @@ Pod::Spec.new do |s|
   s.homepage = package['repository']['url']
   s.author = package['author']
   s.source = { :git => package['repository']['url'], :tag => s.version.to_s }
-  s.source_files = 'ios/Sources/**/*.{swift,h,m,c,cc,mm,cpp}'
   s.ios.deployment_target = '16.0'
-  s.dependency 'Capacitor'
-  s.dependency 'CapgoCapacitorNativeSurface'
-  s.dependency 'TwilioVideo', '~> 5.11'
-  s.frameworks = 'AVFoundation'
+  s.default_subspec = 'Core'
+
+  s.subspec 'Core' do |core|
+    core.source_files = 'ios/Sources/**/*.{swift,h,m,c,cc,mm,cpp}'
+    core.dependency 'Capacitor'
+    core.dependency 'TwilioVideo', '~> 5.11'
+    core.frameworks = 'AVFoundation'
+  end
+
+  s.subspec 'NativeSurface' do |surface|
+    surface.dependency 'CapgoCapacitorTwilioVideo/Core'
+    surface.dependency 'CapgoCapacitorNativeSurface', '>= 9.1.0'
+  end
+
   s.swift_version = '5.1'
 end

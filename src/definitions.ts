@@ -1,3 +1,14 @@
+/** Build-time settings under `plugins.CapacitorTwilioVideo` in capacitor.config.ts. */
+export interface CapacitorTwilioVideoConfig {
+  /**
+   * Compile in DOM participant tiles (`TwilioVideoSurface`, Mode A canvas and Mode B same-layer, built on Native Surface).
+   * Disabled by default. Run `bunx cap sync` and rebuild the native app after changing it.
+   * Nothing else to install: the sync hook adds the native code on iOS and Android.
+   * @default false
+   */
+  nativeSurface?: boolean;
+}
+
 /**
  * Capacitor API for joining Twilio Video rooms with a native in-app call surface.
  */
@@ -22,7 +33,7 @@ export interface CapacitorTwilioVideoPlugin {
    *
    * `showOverlay` defaults to `true` on Android and iOS: omitting it still presents the native overlay.
    * Set `showOverlay: false` when rendering participant video tracks inside your own DOM
-   * layout via `TwilioVideoSurface` (`@capgo/capacitor-native-surface`).
+   * layout via `TwilioVideoSurface` (requires `plugins.CapacitorTwilioVideo.nativeSurface: true`).
    */
   joinRoom(options: {
     roomName: string;

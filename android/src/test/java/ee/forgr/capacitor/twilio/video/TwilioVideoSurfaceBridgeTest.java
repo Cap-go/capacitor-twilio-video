@@ -36,11 +36,4 @@ public class TwilioVideoSurfaceBridgeTest {
             bridge.removeObserver(observerId);
         }
     }
-
-    @Test
-    public void exposesExpectedProducerAndViewIdentifiers() {
-        TwilioVideoSurfaceProducer producer = new TwilioVideoSurfaceProducer();
-        assertEquals("twilio-video", producer.getProducerType());
-        assertEquals("twilio-video-view", TwilioVideoViewProvider.getInstance().getViewType());
-    }
 }
