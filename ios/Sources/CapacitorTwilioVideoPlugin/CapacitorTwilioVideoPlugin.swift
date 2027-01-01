@@ -22,7 +22,7 @@ public class CapacitorTwilioVideoPlugin: CAPPlugin, CAPBridgedPlugin, RoomDelega
 
     public let identifier = "CapacitorTwilioVideoPlugin"
     public let jsName = "CapacitorTwilioVideo"
-    private let pluginVersion: String = "9.2.0"
+    private let pluginVersion: String = "9.3.0"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "login", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "logout", returnType: CAPPluginReturnPromise),

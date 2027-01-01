@@ -59,7 +59,7 @@ import java.util.concurrent.TimeUnit;
 )
 public class CapacitorTwilioVideoPlugin extends Plugin {
 
-    private final String pluginVersion = "9.2.0";
+    private final String pluginVersion = "9.3.0";
 
     private static final String PREFS_NAME = "CapacitorTwilioVideoPrefs";
     private static final String ACCESS_TOKEN_KEY = "CapacitorTwilioVideoCachedAccessToken";
